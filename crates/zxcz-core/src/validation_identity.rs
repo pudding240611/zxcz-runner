@@ -81,7 +81,7 @@ pub fn is_validation_execution_identity(value: &str) -> bool {
 pub fn assertion_validation_identity(assertion_name: &str) -> String {
     let assertion_name = assertion_name.trim();
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex-validation-assertion-v1\0");
+    hasher.update(b"zxcz-validation-assertion-v1\0");
     hasher.update((assertion_name.len() as u64).to_le_bytes());
     hasher.update(assertion_name.as_bytes());
     let digest = format!("{:x}", hasher.finalize());
@@ -329,7 +329,7 @@ pub fn contextualize_structured_validation_target_identity(
     }
     let context = context.as_str();
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex-validation-target-context-v1\0");
+    hasher.update(b"zxcz-validation-target-context-v1\0");
     hasher.update((identity.len() as u64).to_le_bytes());
     hasher.update(identity.as_bytes());
     hasher.update((context.len() as u64).to_le_bytes());
@@ -435,19 +435,19 @@ mod tests {
                 ToolValidationIdentityKind::CargoCheck,
                 serde_json::json!({
                     "cwd": ".",
-                    "package": "webcodex",
+                    "package": "zxcz-server",
                     "features": "serde",
                     "all_targets": true,
                     "all_features": false,
                     "no_default_features": false
                 }),
-                "target:1db935c208ff30ab1716b2ab",
+                "target:dabc77677382444e2de8b4e2",
             ),
             (
                 ToolValidationIdentityKind::CargoTest,
                 serde_json::json!({
                     "cwd": ".",
-                    "package": "webcodex",
+                    "package": "zxcz-server",
                     "filter": "focused",
                     "features": "serde",
                     "all_targets": false,
@@ -455,7 +455,7 @@ mod tests {
                     "no_default_features": false,
                     "no_run": false
                 }),
-                "target:fde1a5cfa80b68da00bb489f",
+                "target:1e4ec3eb14dda765526258f8",
             ),
             (
                 ToolValidationIdentityKind::GoTest,
@@ -496,7 +496,7 @@ mod tests {
             StructuredValidationExecutionContext::GoProjectSingleModuleV1,
         )
         .unwrap();
-        assert_eq!(contextual, "target:44a5798459663307bb9b3ea8");
+        assert_eq!(contextual, "target:54153d7f6f003ecde0b8f610");
         assert_ne!(contextual, base);
         let dependency_locked = contextualize_structured_validation_target_identity(
             &base,

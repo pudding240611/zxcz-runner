@@ -127,16 +127,48 @@ fn authorized_response(frozen: &FrozenInstallerUpgrade, request: Request) -> Res
     match request {
         Request::Service { spec, operation } => {
             let result = (|| {
-                if !matches!(operation, ServiceOperation::Start | ServiceOperation::Stop)
-                    || !frozen.services.contains(&spec)
-                {
-                    return Err(denied("The service action is outside the frozen upgrade"));
-                }
                 let phase = check_frozen_installer_transition(frozen)?;
                 if !matches!(phase, "verifying" | "restoring") {
                     return Err(denied(
                         "The service action is outside the frozen upgrade phase",
                     ));
+                }
+                let allowed = if frozen.migrated_binaries.is_some() {
+                    match phase {
+                        "verifying" => {
+                            (matches!(
+                                operation,
+                                ServiceOperation::Stop | ServiceOperation::Uninstall
+                            ) && frozen.all_services.contains(&spec))
+                                || (matches!(
+                                    operation,
+                                    ServiceOperation::Install
+                                        | ServiceOperation::Start
+                                        | ServiceOperation::Stop
+                                ) && (frozen.migrated_all_services.contains(&spec)
+                                    || frozen.migrated_services.contains(&spec)))
+                        }
+                        "restoring" => {
+                            (matches!(
+                                operation,
+                                ServiceOperation::Stop | ServiceOperation::Uninstall
+                            ) && frozen.migrated_all_services.contains(&spec))
+                                || (matches!(
+                                    operation,
+                                    ServiceOperation::Install
+                                        | ServiceOperation::Start
+                                        | ServiceOperation::Stop
+                                ) && (frozen.all_services.contains(&spec)
+                                    || frozen.services.contains(&spec)))
+                        }
+                        _ => false,
+                    }
+                } else {
+                    matches!(operation, ServiceOperation::Start | ServiceOperation::Stop)
+                        && frozen.services.contains(&spec)
+                };
+                if !allowed {
+                    return Err(denied("The service action is outside the frozen upgrade"));
                 }
                 let ServiceAccount::SystemUser {
                     expected_identity, ..
@@ -147,21 +179,65 @@ fn authorized_response(frozen: &FrozenInstallerUpgrade, request: Request) -> Res
                 if expected_identity != &frozen.owner.identity {
                     return Err(denied("The service account changed"));
                 }
-                let current =
-                    ServiceManager::inspect(&spec).map_err(crate::native::service_error)?;
-                if current.ownership != Ownership::Owned || current.running.is_none() {
-                    return Err(denied(
-                        "The original service owner or process state is uncertain",
-                    ));
-                }
                 match operation {
-                    ServiceOperation::Start if current.running == Some(true) => Ok(current),
-                    ServiceOperation::Stop if current.running == Some(false) => Ok(current),
-                    ServiceOperation::Start => {
-                        ServiceManager::start(&spec).map_err(crate::native::service_error)
+                    ServiceOperation::Install => {
+                        let status = ServiceManager::install(&spec, None)
+                            .map_err(crate::native::service_error)?;
+                        #[cfg(target_os = "macos")]
+                        if spec.component == crate::service::Component::Runner
+                            && spec.scope.is_system()
+                        {
+                            let dir = spec
+                                .args
+                                .last()
+                                .map(Path::new)
+                                .ok_or_else(SetupDiagnostic::io)?;
+                            crate::session_service::install_session_helper(&spec, dir)
+                                .map_err(crate::native::service_error)?;
+                            let helper = crate::session_service::inspect_session_helper(&spec, dir)
+                                .map_err(crate::native::service_error)?;
+                            if helper.ownership != Ownership::Owned {
+                                return Err(denied(
+                                    "Computer session helper ownership could not be verified after install",
+                                ));
+                            }
+                        }
+                        Ok(status)
                     }
-                    ServiceOperation::Stop => {
-                        ServiceManager::stop(&spec).map_err(crate::native::service_error)
+                    ServiceOperation::Uninstall => {
+                        #[cfg(target_os = "macos")]
+                        if spec.component == crate::service::Component::Runner
+                            && spec.scope.is_system()
+                        {
+                            let dir = spec
+                                .args
+                                .last()
+                                .map(Path::new)
+                                .ok_or_else(SetupDiagnostic::io)?;
+                            crate::session_service::remove_session_helper(&spec, dir)
+                                .map_err(crate::native::service_error)?;
+                        }
+                        ServiceManager::uninstall(&spec).map_err(crate::native::service_error)
+                    }
+                    ServiceOperation::Start | ServiceOperation::Stop => {
+                        let current =
+                            ServiceManager::inspect(&spec).map_err(crate::native::service_error)?;
+                        if current.ownership != Ownership::Owned || current.running.is_none() {
+                            return Err(denied(
+                                "The original service owner or process state is uncertain",
+                            ));
+                        }
+                        match operation {
+                            ServiceOperation::Start if current.running == Some(true) => Ok(current),
+                            ServiceOperation::Stop if current.running == Some(false) => Ok(current),
+                            ServiceOperation::Start => {
+                                ServiceManager::start(&spec).map_err(crate::native::service_error)
+                            }
+                            ServiceOperation::Stop => {
+                                ServiceManager::stop(&spec).map_err(crate::native::service_error)
+                            }
+                            _ => unreachable!(),
+                        }
                     }
                     _ => unreachable!(),
                 }
@@ -503,7 +579,7 @@ pub async fn finish_authorized_installation() -> SetupResultValue<()> {
     }
     if phase == "restoring" {
         if !installed_cli_matches(&frozen)
-            || spawn_owner_child(&frozen.installed_cli, &owner, &frozen, "rollback")
+            || spawn_owner_child(frozen.target_cli(), &owner, &frozen, "rollback")
                 .await
                 .is_err()
         {
@@ -515,10 +591,10 @@ pub async fn finish_authorized_installation() -> SetupResultValue<()> {
     }
     if installed_cli_matches(&frozen) {
         if let Err(finish_error) =
-            spawn_owner_child(&frozen.installed_cli, &owner, &frozen, "finish").await
+            spawn_owner_child(frozen.target_cli(), &owner, &frozen, "finish").await
         {
             if check_frozen_installer_transition(&frozen)? != "committed" {
-                if spawn_owner_child(&frozen.installed_cli, &owner, &frozen, "rollback")
+                if spawn_owner_child(frozen.target_cli(), &owner, &frozen, "rollback")
                     .await
                     .is_err()
                     && check_frozen_installer_transition(&frozen)? != "rolled_back"
@@ -569,9 +645,14 @@ mod tests {
             manifest_sha256: "a".repeat(64),
             record_fingerprint: "b".repeat(64),
             candidate_fingerprint: "c".repeat(64),
-            installed_cli: temp.path().join("webcodex"),
+            installed_cli: temp.path().join("zxcz"),
             candidate_cli_sha256: "b".repeat(64),
             backup_cli: temp.path().join("backup"),
+            migrated_binaries: None,
+            migrated_desktop: None,
+            migrated_services: Vec::new(),
+            migrated_all_services: Vec::new(),
+            migrated_record_fingerprint: None,
         };
         let spec: ServiceSpec = serde_json::from_value(serde_json::json!({"id":"foreign","component":"Server","program":"/bin/false","args":[],"working_directory":"/tmp","account":{"SystemUser":{"name":"owner","group":null,"expected_identity":"1000","home":"/tmp"}},"config_identity":"foreign","env_file":null,"environment":{},"linux_socket":null})).unwrap();
         let response = authorized_response(
@@ -616,7 +697,7 @@ mod tests {
         );
 
         let temp = tempfile::tempdir().unwrap();
-        let cli = temp.path().join("webcodex");
+        let cli = temp.path().join("zxcz");
         std::fs::write(&cli, b"fake executable fixture").unwrap();
         let frozen = FrozenInstallerUpgrade {
             package_flavor: crate::unified_update::PackageFlavor::Full,
@@ -639,6 +720,11 @@ mod tests {
             installed_cli: cli.clone(),
             candidate_cli_sha256: format!("{:x}", sha2::Sha256::digest(b"fake executable fixture")),
             backup_cli: temp.path().join("backup"),
+            migrated_binaries: None,
+            migrated_desktop: None,
+            migrated_services: Vec::new(),
+            migrated_all_services: Vec::new(),
+            migrated_record_fingerprint: None,
         };
         assert!(installed_cli_matches(&frozen));
         std::fs::write(cli, b"changed").unwrap();
@@ -666,9 +752,14 @@ mod tests {
             manifest_sha256: "a".repeat(64),
             record_fingerprint: "b".repeat(64),
             candidate_fingerprint: "c".repeat(64),
-            installed_cli: temp.path().join("webcodex"),
+            installed_cli: temp.path().join("zxcz"),
             candidate_cli_sha256: "d".repeat(64),
             backup_cli: temp.path().join("backup"),
+            migrated_binaries: None,
+            migrated_desktop: None,
+            migrated_services: Vec::new(),
+            migrated_all_services: Vec::new(),
+            migrated_record_fingerprint: None,
         };
         let (mut client, server) = UnixStream::pair().unwrap();
         let broker = std::thread::spawn(move || serve(server, frozen));

@@ -1,5 +1,5 @@
 //! Stable build metadata contracts and formatting. Git/environment capture is
-//! owned by webcodex-build-info at the executable composition boundary.
+//! owned by zxcz-build-info at the executable composition boundary.
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -105,8 +105,8 @@ mod tests {
     fn build_info_formatting_preserves_identity_and_unknowns() {
         let info = fixture();
         assert_eq!(
-            info.version_output("webcodex-test"),
-            "webcodex-test 0.4.3 (commit 0123456789ab, dirty=true, built_at=1234567890)\n"
+            info.version_output("zxcz-test"),
+            "zxcz-test 0.4.3 (commit 0123456789ab, dirty=true, built_at=1234567890)\n"
         );
         let runtime = info.runtime_build_info();
         assert_eq!(runtime.git_commit, info.git_commit);
@@ -122,9 +122,9 @@ mod tests {
             ..info
         };
         assert_eq!(
-            unknown.version_output("webcodex-test"),
-            "webcodex-test 0.4.3 (commit unknown)\n"
+            unknown.version_output("zxcz-test"),
+            "zxcz-test 0.4.3 (commit unknown)\n"
         );
-        assert_eq!(unknown.machine_build_info("webcodex").git_dirty, None);
+        assert_eq!(unknown.machine_build_info("zxcz").git_dirty, None);
     }
 }

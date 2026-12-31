@@ -126,7 +126,7 @@ async fn launch(request: LaunchRequest<'_>) -> LaunchOutcome {
     if !supported(request.target) {
         return LaunchOutcome::NotStarted(UpdateError::UnsupportedPlatform);
     }
-    if let Err(error) = unified::verify_installed_update_cli(request.cli) {
+    if let Err(error) = unified::verify_installed_update_cli_for_brand(request.cli, request.brand) {
         return LaunchOutcome::NotStarted(error);
     }
     let mut child = match tokio::process::Command::new("/usr/bin/sudo")
@@ -234,11 +234,12 @@ mod tests {
     }
     #[test]
     fn helper_paths_are_literal_arguments() {
-        let cli = std::path::Path::new("/usr/lib/webcodex/webcodex-runtime/webcodex");
+        let cli = std::path::Path::new("/usr/lib/zxcz/zxcz-runtime/zxcz");
         let receipt = std::path::Path::new("/home/test/env with spaces/upgrade-prepared.json");
         let candidate = std::path::Path::new("/home/test/cache/$(touch injected)");
         let request = LaunchRequest {
             cli,
+            brand: unified::InstalledPackageBrand::Canonical,
             receipt,
             candidate,
             installer: std::path::Path::new("/home/test/cache/package.deb"),

@@ -1002,7 +1002,7 @@ mod structured_execution_sparse_projection_tests {
     #[test]
     fn terminal_validation_success_keeps_only_independent_mutation_truth() {
         let mut result = ToolResult::ok(json!({
-            "project": "agent:test:webcodex",
+            "project": "agent:test:zxcz",
             "command_summary": "cargo fmt",
             "cwd": ".",
             "shell": "configured",

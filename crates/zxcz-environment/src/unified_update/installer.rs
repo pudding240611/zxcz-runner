@@ -90,9 +90,33 @@ fn package_program(
 /// during an authorization dialog: every ancestor must also be root-owned and
 /// non-writable by the original user. This never adjusts permissions itself.
 pub fn verify_installed_update_cli(cli: &Path) -> UpdateResult<()> {
-    let expected = system_runtime_directory()
-        .map_err(|_| UpdateError::UpgradePreflightFailed)?
-        .join("webcodex");
+    verify_installed_update_cli_for_brand(cli, super::InstalledPackageBrand::Canonical)
+}
+
+pub fn verify_installed_update_cli_for_brand(
+    cli: &Path,
+    brand: super::InstalledPackageBrand,
+) -> UpdateResult<()> {
+    let expected = match brand {
+        super::InstalledPackageBrand::Canonical => system_runtime_directory()
+            .map_err(|_| UpdateError::UpgradePreflightFailed)?
+            .join("zxcz"),
+        super::InstalledPackageBrand::Legacy => {
+            #[cfg(target_os = "linux")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_LINUX_CLI_BIN)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR)
+                    .join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[0])
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                return Err(UpdateError::UpgradePreflightFailed);
+            }
+        }
+    };
     if cli != expected {
         return Err(UpdateError::UpgradePreflightFailed);
     }
@@ -110,11 +134,31 @@ pub fn verify_installed_update_cli(cli: &Path) -> UpdateResult<()> {
     Ok(())
 }
 
-fn trusted_installed_cli(receipt: &crate::PreparedInstallationReceipt) -> UpdateResult<()> {
-    let runtime = system_runtime_directory().map_err(|_| UpdateError::UpgradePreflightFailed)?;
+fn trusted_installed_cli(
+    receipt: &crate::PreparedInstallationReceipt,
+) -> UpdateResult<super::InstalledPackageBrand> {
+    let (runtime, brand) =
+        crate::installer_authorization::system_runtime_directory_for_receipt(receipt)
+            .map_err(|_| UpdateError::UpgradePreflightFailed)?;
     crate::verify_installer_targets(receipt, &runtime)
         .map_err(|_| UpdateError::UpgradePreflightFailed)?;
-    let cli = runtime.join("webcodex");
+    let cli = match brand {
+        super::InstalledPackageBrand::Canonical => runtime.join("zxcz"),
+        super::InstalledPackageBrand::Legacy => {
+            #[cfg(target_os = "linux")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_LINUX_CLI_BIN)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                runtime.join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[0])
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                return Err(UpdateError::UpgradePreflightFailed);
+            }
+        }
+    };
     if std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok())
@@ -122,7 +166,8 @@ fn trusted_installed_cli(receipt: &crate::PreparedInstallationReceipt) -> Update
     {
         return Err(UpdateError::UpgradePreflightFailed);
     }
-    verify_installed_update_cli(&cli)
+    verify_installed_update_cli_for_brand(&cli, brand)?;
+    Ok(brand)
 }
 
 /// Freeze bytes into a root-owned private directory before a privileged package
@@ -363,9 +408,9 @@ fn remove_orphaned_packages(
         };
         let Some(version) = name
             .strip_prefix(if target.flavor.is_full() {
-                "webcodex-unified-v"
+                "zxcz-unified-v"
             } else {
-                "webcodex-runtime-v"
+                "zxcz-runtime-v"
             })
             .and_then(|v| v.strip_suffix(&suffix))
         else {
@@ -441,24 +486,38 @@ pub async fn apply_verified_installer(
     {
         return Err(UpdateError::ProvenanceFailed);
     }
-    trusted_installed_cli(&receipt)?;
+    let _brand = trusted_installed_cli(&receipt)?;
     #[cfg(target_os = "linux")]
-    let installed_binaries = crate::RuntimeBinaries {
-        cli: receipt
-            .targets
-            .get("webcodex")
-            .cloned()
-            .ok_or(UpdateError::ProvenanceFailed)?,
-        server: receipt
-            .targets
-            .get("webcodex-server")
-            .cloned()
-            .ok_or(UpdateError::ProvenanceFailed)?,
-        runner: receipt
-            .targets
-            .get("webcodex-runner")
-            .cloned()
-            .ok_or(UpdateError::ProvenanceFailed)?,
+    let installed_binaries = {
+        let canonical = (
+            receipt.targets.get("zxcz"),
+            receipt.targets.get("zxcz-server"),
+            receipt.targets.get("zxcz-runner"),
+        );
+        let legacy = (
+            receipt
+                .targets
+                .get(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[0]),
+            receipt
+                .targets
+                .get(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[1]),
+            receipt
+                .targets
+                .get(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]),
+        );
+        match (canonical, legacy) {
+            ((Some(cli), Some(server), Some(runner)), _) => crate::RuntimeBinaries {
+                cli: cli.clone(),
+                server: server.clone(),
+                runner: runner.clone(),
+            },
+            (_, (Some(cli), Some(server), Some(runner))) => crate::RuntimeBinaries {
+                cli: cli.clone(),
+                server: server.clone(),
+                runner: runner.clone(),
+            },
+            _ => return Err(UpdateError::ProvenanceFailed),
+        }
     };
     #[cfg(target_os = "linux")]
     super::install::package::verify_installed_target(target, &installed_binaries)

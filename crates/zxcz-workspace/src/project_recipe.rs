@@ -458,7 +458,7 @@ fn project_cargo_all_packages_provenance_inner(
     }
 
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex:cargo-all-packages-provenance:v3\0");
+    hasher.update(b"zxcz:cargo-all-packages-provenance:v3\0");
     let files_digest = digest_project_recipe_files(&workspace_root, files)?;
     hash_field(&mut hasher, files_digest.as_bytes());
     for route in manifest_routes {

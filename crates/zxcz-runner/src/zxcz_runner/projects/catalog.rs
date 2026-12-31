@@ -824,7 +824,7 @@ mod git_lifecycle_tests {
     fn spawn_failure_reports_spawn_error() {
         let cwd = tempfile::tempdir().unwrap();
         let error = match run_git_bounded_with_program(
-            "webcodex-git-command-that-does-not-exist-xyz",
+            "zxcz-git-command-that-does-not-exist-xyz",
             cwd.path(),
             &["--version"],
             Duration::from_secs(5),

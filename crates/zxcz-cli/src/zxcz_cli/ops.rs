@@ -712,7 +712,7 @@ pub(crate) fn ops_status_report(server_url: &str, runtime: &Option<Value>) -> Op
     if online == 0 {
         verdict.fail_reason(
             "no_online_agents",
-            "start a webcodex-runner and rerun ops status",
+            "start a zxcz-runner and rerun ops status",
         );
     } else {
         if stale > 0 {
@@ -789,7 +789,7 @@ pub(crate) fn ops_runners_report(server_url: &str, runtime: &Option<Value>) -> O
     if online == 0 {
         verdict.fail_reason(
             "no_online_agents",
-            "start a webcodex-runner and rerun ops runners",
+            "start a zxcz-runner and rerun ops runners",
         );
     }
     if stale > 0 {

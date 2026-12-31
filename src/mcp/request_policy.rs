@@ -2,7 +2,7 @@
 //! These headers are preferences, never capability or authority claims.
 //!
 //! Only canonical `X-Zxcz-MCP-*` headers are recognized; legacy
-//! `X-WebCodex-MCP-*` headers are retired and ignored.
+//! Legacy MCP surface headers are retired and ignored.
 use crate::mcp_host::{
     McpHostConfig, McpHostPolicySelection, McpHostPolicySource, McpHostProfile,
     McpHostRuntimePolicy,

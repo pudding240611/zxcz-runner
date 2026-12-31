@@ -13,7 +13,7 @@ fn runtime_candidate_requires_explicit_native_three_component_bytes() {
     manifest["artifacts"]
         .as_object_mut()
         .unwrap()
-        .remove("webcodex-desktop");
+        .remove("zxcz-desktop");
     let mut sums = String::new();
     for binary in RUNTIME_BINARIES {
         let item = &mut manifest["artifacts"][binary];
@@ -60,7 +60,7 @@ fn runtime_candidate_requires_explicit_native_three_component_bytes() {
     write(&manifest);
     std::fs::write(
         root.join(
-            manifest["artifacts"]["webcodex-runner"]["path"]
+            manifest["artifacts"]["zxcz-runner"]["path"]
                 .as_str()
                 .unwrap(),
         ),

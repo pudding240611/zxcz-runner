@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 struct HelperPlan {
     id: String,
     marker: String,
+    label_prefix: &'static str,
     program: PathBuf,
     session_dir: PathBuf,
     account_identity: String,
@@ -74,17 +75,91 @@ fn plan(spec: &ServiceSpec, session_dir: &Path) -> Result<HelperPlan, ServiceErr
             "Computer session directory is not a real directory",
         ));
     }
-    let digest = Sha256::digest(format!("{}:{}", spec.id, spec.config_identity).as_bytes());
+    let is_legacy = crate::service::is_legacy_service_spec(spec);
+    let effective_id = if is_legacy {
+        #[cfg(unix)]
+        {
+            crate::service::legacy_service_id(&spec.id)
+        }
+        #[cfg(not(unix))]
+        {
+            spec.id.clone()
+        }
+    } else {
+        spec.id.clone()
+    };
+    let digest = Sha256::digest(format!("{effective_id}:{}", spec.config_identity).as_bytes());
     let suffix = format!("{:x}", digest);
+    let (id, marker, label_prefix) = if is_legacy {
+        (
+            format!(
+                "{}{}",
+                zxcz_core::legacy_compat::LEGACY_COMPUTER_HELPER_ID_PREFIX,
+                &suffix[..16]
+            ),
+            format!(
+                "{}{}",
+                zxcz_core::legacy_compat::LEGACY_COMPUTER_HELPER_MARKER_PREFIX,
+                &suffix[..32]
+            ),
+            zxcz_core::legacy_compat::LEGACY_MACOS_LABEL_PREFIX,
+        )
+    } else {
+        (
+            format!("zxczComputer-{}", &suffix[..16]),
+            format!("zxcz-computer-helper:v1:{}", &suffix[..32]),
+            "org.zxcz.",
+        )
+    };
     Ok(HelperPlan {
-        id: format!("WebCodexComputer-{}", &suffix[..16]),
-        marker: format!("webcodex-computer-helper:v1:{}", &suffix[..32]),
+        id,
+        marker,
+        label_prefix,
         program: spec.program.clone(),
         session_dir: session_dir.to_path_buf(),
         account_identity: expected_identity.clone(),
         #[cfg(target_os = "macos")]
         home: home.clone(),
     })
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn helper_plist_rel_path(plan: &HelperPlan) -> PathBuf {
+    PathBuf::from("Library/LaunchAgents").join(format!("{}{}.plist", plan.label_prefix, plan.id))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn render_helper_plist(plan: &HelperPlan) -> Result<String, ServiceError> {
+    let program = plan.program.to_str().ok_or_else(|| {
+        ServiceError::new(
+            ServiceErrorCode::InvalidSpec,
+            "Computer helper program path is not UTF-8",
+        )
+    })?;
+    let dir = plan.session_dir.to_str().ok_or_else(|| {
+        ServiceError::new(
+            ServiceErrorCode::InvalidSpec,
+            "Computer session path is not UTF-8",
+        )
+    })?;
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{}{}</string><key>ProgramArguments</key><array><string>{}</string><string>--computer-session-helper</string><string>--session-state-dir</string><string>{}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string><!-- {} --></dict></plist>\n",
+        plan.label_prefix,
+        xml_escape(&plan.id),
+        xml_escape(program),
+        xml_escape(dir),
+        xml_escape(&plan.marker)
+    ))
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -208,9 +283,7 @@ mod platform {
                 "Computer helper account home owner changed",
             ));
         }
-        Ok(home
-            .join("Library/LaunchAgents")
-            .join(format!("org.webcodex.{}.plist", plan.id)))
+        Ok(home.join(super::helper_plist_rel_path(plan)))
     }
     fn validate_dir(plan: &HelperPlan) -> Result<(), ServiceError> {
         let meta = fs::symlink_metadata(&plan.session_dir).map_err(|_| {
@@ -228,19 +301,7 @@ mod platform {
         Ok(())
     }
     fn render_plist(plan: &HelperPlan) -> Result<String, ServiceError> {
-        let program = plan.program.to_str().ok_or_else(|| {
-            ServiceError::new(
-                ServiceErrorCode::InvalidSpec,
-                "Computer helper program path is not UTF-8",
-            )
-        })?;
-        let dir = plan.session_dir.to_str().ok_or_else(|| {
-            ServiceError::new(
-                ServiceErrorCode::InvalidSpec,
-                "Computer session path is not UTF-8",
-            )
-        })?;
-        Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>org.webcodex.{}</string><key>ProgramArguments</key><array><string>{}</string><string>--computer-session-helper</string><string>--session-state-dir</string><string>{}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string><!-- {} --></dict></plist>\n", xml(&plan.id), xml(program), xml(dir), xml(&plan.marker)))
+        super::render_helper_plist(plan)
     }
     pub(super) fn inspect(plan: &HelperPlan) -> Result<ServiceStatus, ServiceError> {
         validate_dir(plan)?;
@@ -396,7 +457,7 @@ mod platform {
         let Ok(uid) = uid(plan) else {
             return installed;
         };
-        let target = format!("gui/{uid}/org.webcodex.{}", plan.id);
+        let target = format!("gui/{uid}/{}{}", plan.label_prefix, plan.id);
         let loaded = Command::new("/bin/launchctl")
             .args(["print", &target])
             .bounded_output()
@@ -422,7 +483,7 @@ mod platform {
             return Ok(current);
         }
         let uid = uid(plan)?;
-        let label = format!("gui/{}/org.webcodex.{}", uid, plan.id);
+        let label = format!("gui/{}/{}{}", uid, plan.label_prefix, plan.id);
         let loaded = Command::new("/bin/launchctl")
             .args(["print", &label])
             .bounded_output()
@@ -486,11 +547,11 @@ mod platform {
 mod tests {
     use super::*;
     pub(super) fn spec(dir: &Path) -> ServiceSpec {
-        let program = dir.join("webcodex-runner");
+        let program = dir.join("zxcz-runner");
         let config = dir.join("runner.toml").to_string_lossy().into_owned();
         ServiceSpec {
             scope: crate::service::ServiceScope::System,
-            id: "WebCodexRunner-test".into(),
+            id: "zxczRunner-test".into(),
             component: Component::Runner,
             program,
             args: vec![
@@ -510,6 +571,7 @@ mod tests {
             env_file: None,
             environment: Default::default(),
             linux_socket: None,
+            exact_brand: false,
         }
     }
     #[test]
@@ -532,5 +594,59 @@ mod tests {
         let b = plan(&other, dir.path()).unwrap();
         assert_ne!(a.id, b.id);
         assert_ne!(a.marker, b.marker);
+    }
+
+    #[test]
+    fn legacy_session_helper_matches_pre_debrand_runner_id_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_runner = dir
+            .path()
+            .join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]);
+        let pre_debrand_id = format!(
+            "{}1000",
+            zxcz_core::legacy_compat::LEGACY_RUNNER_UNIT_PREFIX
+        );
+        let expected_digest = format!(
+            "{:x}",
+            Sha256::digest(format!("{pre_debrand_id}:environment-id").as_bytes())
+        );
+        let expected_id = format!(
+            "{}{}",
+            zxcz_core::legacy_compat::LEGACY_COMPUTER_HELPER_ID_PREFIX,
+            &expected_digest[..16]
+        );
+        let expected_marker = format!(
+            "{}{}",
+            zxcz_core::legacy_compat::LEGACY_COMPUTER_HELPER_MARKER_PREFIX,
+            &expected_digest[..32]
+        );
+        let expected_rel = PathBuf::from("Library/LaunchAgents").join(format!(
+            "{}{}.plist",
+            zxcz_core::legacy_compat::LEGACY_MACOS_LABEL_PREFIX,
+            expected_id
+        ));
+
+        let mut from_legacy_id = spec(dir.path());
+        from_legacy_id.id = pre_debrand_id;
+        from_legacy_id.program = legacy_runner.clone();
+
+        let mut from_canonical_id = spec(dir.path());
+        from_canonical_id.id = "zxcz-runner-1000".into();
+        from_canonical_id.program = legacy_runner;
+
+        let plan_legacy = plan(&from_legacy_id, dir.path()).unwrap();
+        let plan_canonical = plan(&from_canonical_id, dir.path()).unwrap();
+
+        assert_eq!(plan_legacy.id, expected_id);
+        assert_eq!(plan_canonical.id, expected_id);
+        assert_eq!(plan_legacy.marker, expected_marker);
+        assert_eq!(plan_canonical.marker, expected_marker);
+        assert_eq!(helper_plist_rel_path(&plan_legacy), expected_rel);
+        assert_eq!(helper_plist_rel_path(&plan_canonical), expected_rel);
+        let xml_legacy = render_helper_plist(&plan_legacy).unwrap();
+        let xml_canonical = render_helper_plist(&plan_canonical).unwrap();
+        assert_eq!(xml_legacy, xml_canonical);
+        assert!(xml_legacy.contains(&expected_marker));
+        assert!(xml_legacy.contains(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]));
     }
 }

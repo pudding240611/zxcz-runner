@@ -83,9 +83,9 @@ pub(crate) fn record_phase_latency_for(
 ) {
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     if elapsed_ms >= 100.0 {
-        tracing::info!(target: "webcodex::phase", server_trace_id=trace_id.unwrap_or("-"), phase, outcome, elapsed_ms, "slow runtime phase completed");
+        tracing::info!(target: "zxcz_server::phase", server_trace_id=trace_id.unwrap_or("-"), phase, outcome, elapsed_ms, "slow runtime phase completed");
     } else {
-        tracing::debug!(target: "webcodex::phase", phase, outcome, elapsed_ms, "runtime phase completed");
+        tracing::debug!(target: "zxcz_server::phase", phase, outcome, elapsed_ms, "runtime phase completed");
     }
     if !tool_request_trace_enabled() {
         return;

@@ -1,4 +1,4 @@
-//! Managed process trees for WebCodex.
+//! Managed process trees for zxcz-runner.
 //!
 //! This crate provides a Unix handle to a child process together with the
 //! entire descendant tree that it spawns. The owned entity is the *tree*, not
@@ -22,7 +22,7 @@
 //! hand back the tree: a [`ManagedChild`] owns the tree for its whole life.
 
 #[cfg(not(unix))]
-compile_error!("webcodex-process supports only unix targets");
+compile_error!("zxcz-process supports only unix targets");
 
 mod program;
 

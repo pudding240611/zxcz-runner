@@ -464,7 +464,7 @@ impl RunnerRegistry {
                 .get(&client_id)
                 .and_then(|runner| runner.process_started_at);
             tracing::info!(
-                target: "webcodex::job_reconciliation",
+                target: "zxcz_server::job_reconciliation",
                 client_id = %client_id,
                 runner_instance_id = %runner_instance_id,
                 process_started_at = ?process_started_at,

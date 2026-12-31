@@ -1,4 +1,4 @@
-//! WebCodex authentication and authorization.
+//! zxcz-server authentication and authorization.
 //!
 //! This module implements the bearer-token authentication pipeline used by all
 //! protected API endpoints. It supports bootstrap, personal API tokens, agent
@@ -262,7 +262,7 @@ pub(crate) async fn authenticate_bearer(
             // Unknown bearer token: treat as a lightweight shared key only
             // when direct shared-key auth is effective for this deployment
             // (local-only default, or explicit remote opt-in), the token is
-            // non-empty after trimming, and it does not look like a WebCodex
+            // non-empty after trimming, and it does not look like a zxcz-server
             // managed credential.
             let trimmed = token.trim();
             if direct_shared_key_enabled(config)

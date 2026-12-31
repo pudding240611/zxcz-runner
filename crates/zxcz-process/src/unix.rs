@@ -611,7 +611,7 @@ fn defer_darwin_direct_child_reap(pid: u32) -> bool {
         return false;
     };
     std::thread::Builder::new()
-        .name("webcodex-child-reaper".to_string())
+        .name("zxcz-child-reaper".to_string())
         .spawn(move || {
             // Once the exact process-group probe has proven the tree has no
             // executable member, only direct-child zombie hygiene remains.

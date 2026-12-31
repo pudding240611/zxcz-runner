@@ -327,7 +327,7 @@ pub fn reset_failed_migration(store: &EnvironmentStore) -> SetupResultValue<()> 
             "setup.json",
             "tunnel.json",
             "runner.toml",
-            "webcodex-user-token",
+            "zxcz-user-token",
             "enrollment-recovery.json",
             "project-registry",
             "server",
@@ -1014,7 +1014,7 @@ fn import_original_files(
     inspect_import(&migration.request, &migration.import)?;
     let root = store.root();
     let token = read_legacy_source(&migration.import.user_token_file)?;
-    write_same_or_new(&root.join("webcodex-user-token"), &token)?;
+    write_same_or_new(&root.join("zxcz-user-token"), &token)?;
     if let Some(path) = &migration.import.server_env_file {
         let old_env = String::from_utf8(read_legacy_source(path)?).map_err(|_| {
             diagnostic(
@@ -1050,7 +1050,7 @@ fn import_original_files(
             .collect::<Vec<_>>()
             .join("\n")
             + "\n";
-        write_same_or_new(&server.join("webcodex.env"), env.as_bytes())?;
+        write_same_or_new(&server.join("zxcz.env"), env.as_bytes())?;
     }
     if let Some(path) = &migration.import.runner_config_file {
         let original = String::from_utf8(read_legacy_source(path)?).map_err(|_| {
@@ -1393,9 +1393,9 @@ mod tests {
                 home: temp.path().to_path_buf(),
             },
             binaries: crate::RuntimeBinaries {
-                cli: "/bin/webcodex".into(),
-                server: "/bin/webcodex-server".into(),
-                runner: "/bin/webcodex-runner".into(),
+                cli: "/bin/zxcz".into(),
+                server: "/bin/zxcz-server".into(),
+                runner: "/bin/zxcz-runner".into(),
             },
         };
         let migration = MigrationJournal {
@@ -1451,7 +1451,7 @@ mod tests {
             store.root().join("project-registry").to_str()
         );
         assert_eq!(
-            fs::read_to_string(store.root().join("webcodex-user-token")).unwrap(),
+            fs::read_to_string(store.root().join("zxcz-user-token")).unwrap(),
             "wc_user_existing"
         );
         let registry: toml::Value = toml::from_str(
@@ -1476,7 +1476,7 @@ mod tests {
         let data_dir = temp.path().join("server data");
         fs::create_dir(&data_dir).unwrap();
         let token_file = temp.path().join("legacy-user-token");
-        let server_env = temp.path().join("legacy-webcodex.env");
+        let server_env = temp.path().join("legacy-zxcz.env");
         let config_file = temp.path().join("legacy-runner.toml");
         let source_registry = temp.path().join("old-registry");
         fs::create_dir(&source_registry).unwrap();
@@ -1542,9 +1542,9 @@ mod tests {
                 home: temp.path().to_path_buf(),
             },
             binaries: crate::RuntimeBinaries {
-                cli: "/bin/webcodex".into(),
-                server: "/bin/webcodex-server".into(),
-                runner: "/bin/webcodex-runner".into(),
+                cli: "/bin/zxcz".into(),
+                server: "/bin/zxcz-server".into(),
+                runner: "/bin/zxcz-runner".into(),
             },
         };
         let import = LegacyImport {
@@ -1576,7 +1576,7 @@ mod tests {
         };
         let lock = store.lock().unwrap();
         import_original_files(&store, &lock, &migration).unwrap();
-        let imported_env = read_private(&store.root().join("server/webcodex.env")).unwrap();
+        let imported_env = read_private(&store.root().join("server/zxcz.env")).unwrap();
         let imported_env = String::from_utf8(imported_env).unwrap();
         assert_eq!(
             exactly_one_env(&imported_env, "ZXCZ_DATA")
@@ -1692,11 +1692,11 @@ mod tests {
             last_diagnostic: None,
         };
         save(&store, &journal_value).unwrap();
-        atomic_private_write(&store.root().join("webcodex-user-token"), b"staged").unwrap();
+        atomic_private_write(&store.root().join("zxcz-user-token"), b"staged").unwrap();
         assert!(can_reset_migration(&store).unwrap());
         reset_failed_migration(&store).unwrap();
         assert!(migration_journal(&store).unwrap().is_none());
-        assert!(!store.root().join("webcodex-user-token").exists());
+        assert!(!store.root().join("zxcz-user-token").exists());
 
         // Never reset when an environment has already been committed.
         journal_value.phase = MigrationPhase::Prepared;

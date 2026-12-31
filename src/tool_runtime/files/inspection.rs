@@ -342,7 +342,7 @@ fn map_runner_read_error(resp: &ShellRunResponse) -> ReadFileReason {
     }
 }
 
-/// Strictly validate a Runner `webcodex.file_read_range.v1` stdout envelope and
+/// Strictly validate a Runner `zxcz.file_read_range.v1` stdout envelope and
 /// return a shared [`FileReadRange`] reconstructed from its formal fields alone.
 /// Returns a stable [`ReadFileReason`] for any malformed, mistyped, inconsistent,
 /// or oversized response so the caller can fail closed without leaking runner
@@ -356,7 +356,11 @@ fn parse_runner_file_read_range(
     let trimmed = stdout.trim();
     let value = serde_json::from_str::<Value>(trimmed)
         .map_err(|_| ReadFileReason::MalformedRunnerResponse)?;
-    if value.get("format").and_then(|f| f.as_str()) != Some("webcodex.file_read_range.v1") {
+    if !value
+        .get("format")
+        .and_then(|f| f.as_str())
+        .is_some_and(zxcz_core::legacy_compat::is_supported_file_read_range_format)
+    {
         return Err(ReadFileReason::MalformedRunnerResponse);
     }
 
@@ -1312,7 +1316,7 @@ mod tests {
     fn read_file_runner_stdout_json_is_returned_without_reslicing() {
         let result = read_file_runner_stdout_result(
             serde_json::json!({
-                "format": "webcodex.file_read_range.v1",
+                "format": "zxcz.file_read_range.v1",
                 "content": "line-560\nline-561",
                 "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "total_lines": 7348,
@@ -1442,7 +1446,7 @@ mod tests {
     fn read_file_runner_stdout_json_with_line_numbers_preserves_empty_lines() {
         let result = read_file_runner_stdout_result_with_options(
             serde_json::json!({
-                "format": "webcodex.file_read_range.v1",
+                "format": "zxcz.file_read_range.v1",
                 "content": "\nsecond",
                 "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "total_lines": 3,
@@ -1492,7 +1496,7 @@ mod tests {
         let range = EffectiveRange::new(start, limit);
         let result = file_read_range::read_range_from(content.as_bytes(), range).unwrap();
         let envelope = serde_json::json!({
-            "format": "webcodex.file_read_range.v1",
+            "format": "zxcz.file_read_range.v1",
             "content": result.content,
             "sha256": result.sha256,
             "total_lines": result.total_lines,
@@ -1561,7 +1565,7 @@ mod tests {
     #[test]
     fn read_file_runner_rejects_bad_sha256() {
         let envelope = serde_json::json!({
-            "format": "webcodex.file_read_range.v1",
+            "format": "zxcz.file_read_range.v1",
             "content": "x",
             "sha256": "too-short",
             "total_lines": 1,
@@ -1577,7 +1581,7 @@ mod tests {
     #[test]
     fn read_file_runner_rejects_wrong_start_line() {
         let envelope = serde_json::json!({
-            "format": "webcodex.file_read_range.v1",
+            "format": "zxcz.file_read_range.v1",
             "content": "x\ny",
             "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "total_lines": 2,
@@ -1594,7 +1598,7 @@ mod tests {
     fn read_file_runner_rejects_inconsistent_content_lines() {
         // content has 2 segments but total_lines/start/limit imply 3 returned.
         let envelope = serde_json::json!({
-            "format": "webcodex.file_read_range.v1",
+            "format": "zxcz.file_read_range.v1",
             "content": "a\nb",
             "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "total_lines": 4,
@@ -1610,7 +1614,7 @@ mod tests {
     #[test]
     fn read_file_runner_rejects_wrong_field_types() {
         let envelope = serde_json::json!({
-            "format": "webcodex.file_read_range.v1",
+            "format": "zxcz.file_read_range.v1",
             "content": 7,
             "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
             "total_lines": "1",
@@ -1639,7 +1643,7 @@ mod tests {
     fn read_file_runner_rejects_oversized_formal_content() {
         let big = "x".repeat(zxcz_workspace::file_read_range::MAX_RANGE_CONTENT_BYTES + 1);
         let envelope = serde_json::json!({
-            "format": "webcodex.file_read_range.v1",
+            "format": "zxcz.file_read_range.v1",
             "content": big,
             "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
             "total_lines": 1,
@@ -1655,7 +1659,7 @@ mod tests {
     #[test]
     fn read_file_runner_strips_huge_padding() {
         let envelope = serde_json::json!({
-            "format": "webcodex.file_read_range.v1",
+            "format": "zxcz.file_read_range.v1",
             "content": "hello",
             "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
             "total_lines": 1,

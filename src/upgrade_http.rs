@@ -73,7 +73,7 @@ pub(crate) async fn maintenance(req: &mut Request, depot: &mut Depot, res: &mut 
     };
     match body {
         RequestBody::Inspect => res.render(Json(json!({
-            "contract":"webcodex_upgrade_maintenance_v1",
+            "contract":"zxcz_upgrade_maintenance_v1",
             "server_epoch": registry.observation_epoch_for_maintenance(),
         }))),
         RequestBody::Begin {
@@ -98,7 +98,7 @@ pub(crate) async fn maintenance(req: &mut Request, depot: &mut Depot, res: &mut 
                 .await
             {
                 Ok(grant) => res.render(Json(json!({
-                    "contract": "webcodex_upgrade_maintenance_v1",
+                    "contract": "zxcz_upgrade_maintenance_v1",
                     "lease_token": grant.token(),
                     "server_epoch": grant.server_epoch,
                     "ttl_secs": grant.ttl_secs,
@@ -112,7 +112,7 @@ pub(crate) async fn maintenance(req: &mut Request, depot: &mut Depot, res: &mut 
             }
             match registry.renew_maintenance(&owner, &lease_token).await {
                 Ok(ttl_secs) => res.render(Json(
-                    json!({"contract":"webcodex_upgrade_maintenance_v1", "ttl_secs": ttl_secs}),
+                    json!({"contract":"zxcz_upgrade_maintenance_v1", "ttl_secs": ttl_secs}),
                 )),
                 Err(_) => respond(
                     res,
@@ -127,7 +127,7 @@ pub(crate) async fn maintenance(req: &mut Request, depot: &mut Depot, res: &mut 
             }
             match registry.end_maintenance(&owner, &lease_token).await {
                 Ok(()) => res.render(Json(
-                    json!({"contract":"webcodex_upgrade_maintenance_v1", "ended":true}),
+                    json!({"contract":"zxcz_upgrade_maintenance_v1", "ended":true}),
                 )),
                 Err(_) => respond(res, StatusCode::CONFLICT, "maintenance_lease_invalid"),
             }
@@ -141,7 +141,7 @@ pub(crate) async fn maintenance(req: &mut Request, depot: &mut Depot, res: &mut 
                 .await
             {
                 Ok(()) => res.render(Json(
-                    json!({"contract":"webcodex_upgrade_maintenance_v1", "ended":true}),
+                    json!({"contract":"zxcz_upgrade_maintenance_v1", "ended":true}),
                 )),
                 Err(_) => respond(res, StatusCode::CONFLICT, "maintenance_lease_invalid"),
             }
@@ -152,7 +152,7 @@ pub(crate) async fn maintenance(req: &mut Request, depot: &mut Depot, res: &mut 
             }
             match registry.recover_expired_runner_maintenance().await {
                 Ok(()) => res.render(Json(
-                    json!({"contract":"webcodex_upgrade_maintenance_v1", "recovered":true}),
+                    json!({"contract":"zxcz_upgrade_maintenance_v1", "recovered":true}),
                 )),
                 Err(_) => respond(res, StatusCode::CONFLICT, "maintenance_recovery_unsafe"),
             }
@@ -218,7 +218,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(begin["contract"], "webcodex_upgrade_maintenance_v1");
+        assert_eq!(begin["contract"], "zxcz_upgrade_maintenance_v1");
         let token = begin["lease_token"].as_str().unwrap();
         assert!(valid_token(token));
         let (retry_status, retry) = call(

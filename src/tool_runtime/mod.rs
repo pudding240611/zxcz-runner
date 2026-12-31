@@ -192,7 +192,7 @@ fn hash_authority_identity(domain: &[u8], kind: &str, id: &str) -> String {
 pub(crate) fn caller_authority_fingerprint(auth: Option<&AuthContext>) -> Result<String, String> {
     let (authority_kind, authority_id) = stable_caller_authority_identity(auth)?;
     Ok(hash_authority_identity(
-        b"webcodex.workflow-session-authority.v1\0",
+        b"zxcz.workflow-session-authority.v1\0",
         authority_kind,
         &authority_id,
     ))
@@ -203,7 +203,7 @@ pub(crate) fn project_reference_principal_fingerprint(
 ) -> Result<String, String> {
     let (authority_kind, authority_id) = stable_caller_authority_identity(auth)?;
     Ok(hash_authority_identity(
-        b"webcodex.project-reference-principal.v1\0",
+        b"zxcz.project-reference-principal.v1\0",
         authority_kind,
         &authority_id,
     ))

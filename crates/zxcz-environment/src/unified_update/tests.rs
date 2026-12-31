@@ -5,7 +5,7 @@ pub(super) fn manifest() -> Value {
     let mut artifacts = serde_json::Map::new();
     let mut installers = serde_json::Map::new();
     for platform in RuntimePlatform::ALL {
-        artifacts.insert(platform.as_str().into(), json!({"url":release_asset_url("1.2.3", &format!("webcodex-v1.2.3-{}.tar.gz", platform.as_str())).unwrap(),"sha256":"a".repeat(64)}));
+        artifacts.insert(platform.as_str().into(), json!({"url":release_asset_url("1.2.3", &format!("zxcz-v1.2.3-{}.tar.gz", platform.as_str())).unwrap(),"sha256":"a".repeat(64)}));
     }
     for target in InstallerTarget::ALL {
         let filename = target.installer_filename("1.2.3");
@@ -158,7 +158,7 @@ fn duplicate_json_keys_and_unbounded_manifest_fail_closed() {
 fn urls_cannot_smuggle_paths_credentials_ports_or_redirect_hosts() {
     assert_eq!(
         release_asset_url("1.2.3", "manifest.json").unwrap(),
-        "https://github.com/yyjeqhc/webcodex/releases/download/v1.2.3/manifest.json"
+        "https://github.com/pudding240611/zxcz-runner/releases/download/v1.2.3/manifest.json"
     );
     for value in [
         "../manifest.json",
@@ -200,46 +200,41 @@ pub(crate) fn source(platform: RuntimePlatform) -> Value {
         platform,
         RuntimePlatform::DarwinX64 | RuntimePlatform::DarwinArm64
     ) {
-        "artifacts/WebCodex Desktop.app/Contents/MacOS/webcodex-desktop"
+        "artifacts/zxcz Desktop.app/Contents/MacOS/zxcz-desktop"
     } else if matches!(
         platform,
         RuntimePlatform::Win32X64 | RuntimePlatform::Win32Arm64
     ) {
-        "artifacts/WebCodex.exe"
+        "artifacts/zxcz.exe"
     } else {
-        "artifacts/webcodex-desktop"
+        "artifacts/zxcz-desktop"
     };
     let mut components = serde_json::Map::new();
-    for name in [
-        "webcodex",
-        "webcodex-server",
-        "webcodex-runner",
-        "webcodex-desktop",
-    ] {
+    for name in ["zxcz", "zxcz-server", "zxcz-runner", "zxcz-desktop"] {
         let info = json!({"schema_version":1,"binary":name,"version":"1.2.3","git_commit":"a".repeat(40),"git_dirty":false,"built_at":"1234567890","target":platform.target(),"architecture":platform.architecture(),"desktop_runtime_contract":{"min_generation":1,"max_generation":1},"environment_data_format":1,"agent_protocol_generation":2});
-        components.insert(name.into(),json!({"path":if name=="webcodex-desktop"{desktop_path.to_string()}else{format!("artifacts/bin/{name}{}",if matches!(platform, RuntimePlatform::Win32X64 | RuntimePlatform::Win32Arm64){".exe"}else{""})},"sha256":"b".repeat(64),"build_info_sha256":sha256(&serde_json::to_vec(&info).unwrap()),"build_info":info,"probe":"native-build-job"}));
+        components.insert(name.into(),json!({"path":if name=="zxcz-desktop"{desktop_path.to_string()}else{format!("artifacts/bin/{name}{}",if matches!(platform, RuntimePlatform::Win32X64 | RuntimePlatform::Win32Arm64){".exe"}else{""})},"sha256":"b".repeat(64),"build_info_sha256":sha256(&serde_json::to_vec(&info).unwrap()),"build_info":info,"probe":"native-build-job"}));
     }
     let mut desktop = if matches!(
         platform,
         RuntimePlatform::DarwinX64 | RuntimePlatform::DarwinArm64
     ) {
-        json!({"path":"artifacts/WebCodex Desktop.app","sha256":"c".repeat(64),"executable":"Contents/MacOS/webcodex-desktop"})
+        json!({"path":"artifacts/zxcz Desktop.app","sha256":"c".repeat(64),"executable":"Contents/MacOS/zxcz-desktop"})
     } else {
-        json!({"path":desktop_path,"sha256":"b".repeat(64),"executable":if matches!(platform, RuntimePlatform::Win32X64 | RuntimePlatform::Win32Arm64){"WebCodex.exe"}else{"webcodex-desktop"}})
+        json!({"path":desktop_path,"sha256":"b".repeat(64),"executable":if matches!(platform, RuntimePlatform::Win32X64 | RuntimePlatform::Win32Arm64){"zxcz.exe"}else{"zxcz-desktop"}})
     };
     if matches!(
         platform,
         RuntimePlatform::Win32X64 | RuntimePlatform::Win32Arm64
     ) {
         desktop["managed_files"] = json!([
-            "WebCodex.exe",
-            "webcodex-runtime/webcodex.exe",
-            "webcodex-runtime/webcodex-server.exe",
-            "webcodex-runtime/webcodex-runner.exe"
+            "zxcz.exe",
+            "zxcz-runtime/zxcz.exe",
+            "zxcz-runtime/zxcz-server.exe",
+            "zxcz-runtime/zxcz-runner.exe"
         ]
         .map(|path| json!({"path":path,"sha256":"b".repeat(64)})));
     }
-    json!({"schema_version":1,"version":"1.2.3","source_sha":"a".repeat(40),"platform":platform,"target":platform.target(),"architecture":platform.architecture(),"source_workflow_run_id":123,"source_workflow_ref":"yyjeqhc/webcodex/.github/workflows/release-build.yml@refs/tags/v1.2.3","desktop_runtime_contract":{"min_generation":1,"max_generation":1},"artifacts":components,"desktop_payload":desktop})
+    json!({"schema_version":1,"version":"1.2.3","source_sha":"a".repeat(40),"platform":platform,"target":platform.target(),"architecture":platform.architecture(),"source_workflow_run_id":123,"source_workflow_ref":"pudding240611/zxcz-runner/.github/workflows/release-build.yml@refs/tags/v1.2.3","desktop_runtime_contract":{"min_generation":1,"max_generation":1},"artifacts":components,"desktop_payload":desktop})
 }
 
 #[test]
@@ -268,7 +263,7 @@ fn source_verification_binds_all_four_native_components_not_just_a_checksum() {
             .is_err());
         }
         let mut altered = value.clone();
-        altered["artifacts"]["webcodex"]["build_info"]["git_dirty"] = true.into();
+        altered["artifacts"]["zxcz"]["build_info"]["git_dirty"] = true.into();
         assert!(
             verify_source_manifest(&serde_json::to_vec(&altered).unwrap(), "1.2.3", platform)
                 .is_err()
@@ -277,13 +272,13 @@ fn source_verification_binds_all_four_native_components_not_just_a_checksum() {
         altered["artifacts"]
             .as_object_mut()
             .unwrap()
-            .remove("webcodex-runner");
+            .remove("zxcz-runner");
         assert!(
             verify_source_manifest(&serde_json::to_vec(&altered).unwrap(), "1.2.3", platform)
                 .is_err()
         );
         let mut altered = value.clone();
-        altered["artifacts"]["webcodex"]["path"] = "../../webcodex".into();
+        altered["artifacts"]["zxcz"]["path"] = "../../zxcz".into();
         assert!(
             verify_source_manifest(&serde_json::to_vec(&altered).unwrap(), "1.2.3", platform)
                 .is_err()
@@ -302,11 +297,11 @@ fn runtime_flavor_is_explicit_linux_only_and_legacy_full_wire_is_unchanged() {
     assert_eq!(runtime.as_str(), "linux-x64-runtime-deb");
     assert_eq!(
         runtime.installer_filename("1.2.3"),
-        "webcodex-runtime-v1.2.3-linux-x64.deb"
+        "zxcz-runtime-v1.2.3-linux-x64.deb"
     );
     assert_eq!(
         runtime.source_filename("1.2.3"),
-        "webcodex-runtime-source-v1.2.3-linux-x64.json"
+        "zxcz-runtime-source-v1.2.3-linux-x64.json"
     );
     assert_eq!(InstallerTarget::parse(&runtime.as_str()), Some(runtime));
     assert!(!InstallerTarget::runtime(RuntimePlatform::DarwinArm64, PackageFormat::Pkg).valid());
@@ -329,13 +324,13 @@ fn runtime_source_requires_exact_three_components_and_explicit_schema() {
         value["artifacts"]
             .as_object_mut()
             .unwrap()
-            .remove("webcodex-desktop");
+            .remove("zxcz-desktop");
         let bytes = serde_json::to_vec(&value).unwrap();
         let checked =
             verify_source_manifest_for_flavor(&bytes, "1.2.3", platform, PackageFlavor::Runtime)
                 .unwrap();
         assert_eq!(checked.flavor, PackageFlavor::Runtime);
-        assert!(checked.component_build("webcodex-desktop").is_none());
+        assert!(checked.component_build("zxcz-desktop").is_none());
         assert!(verify_source_manifest(&bytes, "1.2.3", platform).is_err());
         for change in [
             "schema_version",
@@ -351,16 +346,16 @@ fn runtime_source_requires_exact_three_components_and_explicit_schema() {
                 "package_flavor" => bad[change] = "full".into(),
                 "desktop_payload" => bad[change] = serde_json::Value::Null,
                 "extra_component" => {
-                    bad["artifacts"]["webcodex-desktop"] =
-                        source(platform)["artifacts"]["webcodex-desktop"].clone();
+                    bad["artifacts"]["zxcz-desktop"] =
+                        source(platform)["artifacts"]["zxcz-desktop"].clone();
                 }
                 "missing_component" => {
                     bad["artifacts"]
                         .as_object_mut()
                         .unwrap()
-                        .remove("webcodex-server");
+                        .remove("zxcz-server");
                 }
-                _ => bad["artifacts"]["webcodex"]["build_info"]["git_dirty"] = true.into(),
+                _ => bad["artifacts"]["zxcz"]["build_info"]["git_dirty"] = true.into(),
             }
             assert!(
                 verify_source_manifest_for_flavor(
@@ -385,7 +380,7 @@ fn runtime_source_requires_exact_three_components_and_explicit_schema() {
         broken_full["artifacts"]
             .as_object_mut()
             .unwrap()
-            .remove("webcodex-desktop");
+            .remove("zxcz-desktop");
         broken_full
             .as_object_mut()
             .unwrap()

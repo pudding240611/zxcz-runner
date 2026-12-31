@@ -45,7 +45,7 @@ pub(crate) struct JobConvergenceRecord {
 
 fn relation(salt: &[u8; 16], fields: &[&str]) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"webcodex-job-ergonomics-v1");
+    hash.update(b"zxcz-job-ergonomics-v1");
     hash.update(salt);
     for field in fields {
         hash.update((field.len() as u64).to_be_bytes());

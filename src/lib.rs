@@ -169,7 +169,7 @@ pub const SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_SECS: u64 =
     REQUEST_HARD_TIMEOUT_SECS + SERVER_GRACEFUL_RESPONSE_MARGIN_SECS;
 
 /// systemd must outlive the application's own graceful/forced stop lifecycle
-/// so PID 1 does not SIGKILL the Server before WebCodex's bounded deadline.
+/// so PID 1 does not SIGKILL the Server before zxcz-server's bounded deadline.
 const SERVER_SYSTEMD_STOP_MARGIN_SECS: u64 = 15;
 pub const SERVER_SYSTEMD_TIMEOUT_STOP_SECS: u64 =
     SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_SECS + SERVER_SYSTEMD_STOP_MARGIN_SECS;
@@ -278,7 +278,7 @@ explicitly allow remote shared-key auth."
     }
     let build_info = build_info::current();
     tracing::info!(
-        "Starting WebCodex v{} (commit {})",
+        "Starting zxcz-server v{} (commit {})",
         build_info.version,
         build_info.git_commit.unwrap_or("unknown")
     );
@@ -531,13 +531,13 @@ explicitly allow remote shared-key auth."
     router = router.push(Router::new().hoop(AuthMiddleware).push(
         Router::with_path(route_metadata::root_path(RouteId::Metrics)).get(metrics_http::metrics),
     ));
-    tracing::info!("WebCodex Server is running.");
+    tracing::info!("zxcz-server is running.");
     let port = addr.split(':').next_back().unwrap_or("8080");
     let base = format!("http://localhost:{}", port);
     tracing::info!("Runtime base: {}", base);
     tracing::info!("MCP endpoint: {}/mcp", base);
     tracing::info!(
-        "Next: create a one-time login code in another terminal with `webcodex pairing create`."
+        "Next: create a one-time login code in another terminal with `zxcz pairing create`."
     );
     tracing::info!(
         tool_request_trace = crate::config::tool_request_trace_enabled(),
@@ -652,7 +652,7 @@ mod tests {
 
     #[test]
     fn server_binary_accepts_the_existing_user_task_environment_argument() {
-        let path = r"C:\Users\owner\AppData\Roaming\WebCodex\server\webcodex.env";
+        let path = r"C:\Users\owner\AppData\Roaming\zxcz\server\zxcz.env";
         assert_eq!(
             server_binary_action(["--env-file", path]),
             ServerBinaryAction::Run {
@@ -712,7 +712,7 @@ mod tests {
 
     #[test]
     fn test_parse_env_file_line_rejects_invalid_key() {
-        assert!(parse_env_file_line("webcodex_token=x").unwrap().is_err());
+        assert!(parse_env_file_line("zxcz_token=x").unwrap().is_err());
         assert!(parse_env_file_line("DROP TOKEN=x").unwrap().is_err());
     }
 

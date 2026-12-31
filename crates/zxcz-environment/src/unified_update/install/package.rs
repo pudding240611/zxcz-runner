@@ -41,13 +41,39 @@ pub(crate) fn installed_package() -> Option<InstallerTarget> {
     installed_package_for(PackageInspection::Installed)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstalledPackageBrand {
+    Canonical,
+    Legacy,
+}
+
 #[cfg(target_os = "linux")]
-fn installed_package_for(inspection: PackageInspection) -> Option<InstallerTarget> {
+pub(super) fn installed_package_with_brand(
+    inspection: PackageInspection,
+) -> Option<(InstallerTarget, InstalledPackageBrand)> {
     let platform = RuntimePlatform::current()?;
     let mut found = Vec::new();
-    for (name, flavor) in [
-        ("webcodex", PackageFlavor::Full),
-        ("webcodex-runtime", PackageFlavor::Runtime),
+    for (name, flavor, brand) in [
+        (
+            "zxcz",
+            PackageFlavor::Full,
+            InstalledPackageBrand::Canonical,
+        ),
+        (
+            "zxcz-runtime",
+            PackageFlavor::Runtime,
+            InstalledPackageBrand::Canonical,
+        ),
+        (
+            zxcz_core::legacy_compat::LEGACY_LINUX_PACKAGE_FULL,
+            PackageFlavor::Full,
+            InstalledPackageBrand::Legacy,
+        ),
+        (
+            zxcz_core::legacy_compat::LEGACY_LINUX_PACKAGE_RUNTIME,
+            PackageFlavor::Runtime,
+            InstalledPackageBrand::Legacy,
+        ),
     ] {
         if query(
             "/usr/bin/dpkg-query",
@@ -60,11 +86,14 @@ fn installed_package_for(inspection: PackageInspection) -> Option<InstallerTarge
         .as_deref()
         .is_some_and(|status| deb_status_matches(status, inspection))
         {
-            found.push(InstallerTarget {
-                platform,
-                format: PackageFormat::Deb,
-                flavor,
-            });
+            found.push((
+                InstallerTarget {
+                    platform,
+                    format: PackageFormat::Deb,
+                    flavor,
+                },
+                brand,
+            ));
         }
         if query(
             "/usr/bin/rpm",
@@ -72,21 +101,37 @@ fn installed_package_for(inspection: PackageInspection) -> Option<InstallerTarge
         )
         .is_some()
         {
-            found.push(InstallerTarget {
-                platform,
-                format: PackageFormat::Rpm,
-                flavor,
-            });
+            found.push((
+                InstallerTarget {
+                    platform,
+                    format: PackageFormat::Rpm,
+                    flavor,
+                },
+                brand,
+            ));
         }
     }
     (found.len() == 1).then(|| found[0])
 }
+
 #[cfg(target_os = "linux")]
-pub(super) fn provenance_path(target: InstallerTarget) -> Option<PathBuf> {
-    let package = if target.flavor.is_full() {
-        "webcodex"
-    } else {
-        "webcodex-runtime"
+fn installed_package_for(inspection: PackageInspection) -> Option<InstallerTarget> {
+    installed_package_with_brand(inspection).map(|(target, _)| target)
+}
+#[cfg(target_os = "linux")]
+pub(super) fn provenance_path_for_brand(
+    target: InstallerTarget,
+    brand: InstalledPackageBrand,
+) -> Option<PathBuf> {
+    let package = match (brand, target.flavor.is_full()) {
+        (InstalledPackageBrand::Canonical, true) => "zxcz",
+        (InstalledPackageBrand::Canonical, false) => "zxcz-runtime",
+        (InstalledPackageBrand::Legacy, true) => {
+            zxcz_core::legacy_compat::LEGACY_LINUX_PACKAGE_FULL
+        }
+        (InstalledPackageBrand::Legacy, false) => {
+            zxcz_core::legacy_compat::LEGACY_LINUX_PACKAGE_RUNTIME
+        }
     };
     match target.format {
         PackageFormat::Deb => Some(PathBuf::from(format!(
@@ -112,28 +157,52 @@ fn root_protected(path: &Path) -> bool {
 }
 #[cfg(target_os = "linux")]
 pub(crate) fn owned_layout(target: InstallerTarget, binaries: &RuntimeBinaries) -> bool {
-    let Some(provenance) = provenance_path(target) else {
+    let brand = installed_package_with_brand(PackageInspection::Installed)
+        .filter(|(t, _)| *t == target)
+        .map_or(InstalledPackageBrand::Canonical, |(_, b)| b);
+    owned_layout_for_brand(target, brand, binaries)
+}
+#[cfg(target_os = "linux")]
+fn owned_layout_for_brand(
+    target: InstallerTarget,
+    brand: InstalledPackageBrand,
+    binaries: &RuntimeBinaries,
+) -> bool {
+    let Some(provenance) = provenance_path_for_brand(target, brand) else {
         return false;
     };
-    let root = Path::new("/usr/lib/webcodex/webcodex-runtime");
+    let (root, expected_bins, package, desktop_bin) = match brand {
+        InstalledPackageBrand::Canonical => (
+            Path::new("/usr/lib/zxcz/zxcz-runtime"),
+            super::super::RUNTIME_BINARIES,
+            if target.flavor.is_full() {
+                "zxcz"
+            } else {
+                "zxcz-runtime"
+            },
+            "/usr/lib/zxcz/zxcz-desktop",
+        ),
+        InstalledPackageBrand::Legacy => (
+            Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR),
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+            if target.flavor.is_full() {
+                zxcz_core::legacy_compat::LEGACY_LINUX_PACKAGE_FULL
+            } else {
+                zxcz_core::legacy_compat::LEGACY_LINUX_PACKAGE_RUNTIME
+            },
+            zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN,
+        ),
+    };
     let paths = [&binaries.cli, &binaries.server, &binaries.runner];
     if paths
         .into_iter()
-        .zip(super::super::RUNTIME_BINARIES)
+        .zip(expected_bins)
         .any(|(p, n)| p != &root.join(n) || !root_protected(p))
         || !root_protected(&provenance)
     {
         return false;
     }
-    let package = if target.flavor.is_full() {
-        "webcodex"
-    } else {
-        "webcodex-runtime"
-    };
-    let desktop = target
-        .flavor
-        .is_full()
-        .then(|| PathBuf::from("/usr/lib/webcodex/webcodex-desktop"));
+    let desktop = target.flavor.is_full().then(|| PathBuf::from(desktop_bin));
     if desktop.as_ref().is_some_and(|p| !root_protected(p)) {
         return false;
     }
@@ -183,10 +252,11 @@ pub(crate) fn verify_candidate_flavor(
     };
     #[cfg(target_os = "linux")]
     {
-        let managed = binaries.cli == Path::new("/usr/lib/webcodex/webcodex-runtime/webcodex");
+        let managed = binaries.cli == Path::new("/usr/lib/zxcz/zxcz-runtime/zxcz")
+            || binaries.cli == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_CLI_BIN);
         if !flavor.is_full() || managed {
-            let installed = installed_package_for(inspection).ok_or_else(bad)?;
-            if installed.flavor != flavor || !owned_layout(installed, binaries) {
+            let (installed, brand) = installed_package_with_brand(inspection).ok_or_else(bad)?;
+            if installed.flavor != flavor || !owned_layout_for_brand(installed, brand, binaries) {
                 return Err(bad());
             }
             return Ok(Some(installed));

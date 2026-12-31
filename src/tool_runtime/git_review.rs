@@ -24,7 +24,7 @@ pub(crate) const GIT_REVIEW_MAX_SYMBOL_BYTES: usize = 120;
 pub(crate) const GIT_REVIEW_MAX_DIFF_BYTES: usize = 64 * 1024;
 const GIT_REVIEW_METADATA_BYTES: usize = 64 * 1024;
 const GIT_REVIEW_MAX_WARNINGS: usize = 16;
-const GIT_REVIEW_ERROR_SENTINEL: &str = "@@WEBCODEX_GIT_REVIEW_COMMAND_FAILED@@";
+const GIT_REVIEW_ERROR_SENTINEL: &str = "@@ZXCZ_GIT_REVIEW_COMMAND_FAILED@@";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NameStatusRecord {
@@ -98,10 +98,10 @@ fn git_review_failure(
     )
 }
 
-const GIT_REVIEW_NAME_STATUS_FRAME: &str = "@@WEBCODEX_GIT_REVIEW_NAME_STATUS@@";
-const GIT_REVIEW_NUMSTAT_FRAME: &str = "@@WEBCODEX_GIT_REVIEW_NUMSTAT@@";
-const GIT_REVIEW_RAW_FRAME: &str = "@@WEBCODEX_GIT_REVIEW_RAW@@";
-const GIT_REVIEW_END_FRAME: &str = "@@WEBCODEX_GIT_REVIEW_END@@";
+const GIT_REVIEW_NAME_STATUS_FRAME: &str = "@@ZXCZ_GIT_REVIEW_NAME_STATUS@@";
+const GIT_REVIEW_NUMSTAT_FRAME: &str = "@@ZXCZ_GIT_REVIEW_NUMSTAT@@";
+const GIT_REVIEW_RAW_FRAME: &str = "@@ZXCZ_GIT_REVIEW_RAW@@";
+const GIT_REVIEW_END_FRAME: &str = "@@ZXCZ_GIT_REVIEW_END@@";
 
 fn bounded_review_metadata_command(merge_base: &str, head: &str, max_lines: usize) -> String {
     let failure = format!("printf '{}\\n'; exit 0", GIT_REVIEW_ERROR_SENTINEL);
@@ -556,7 +556,7 @@ fn runtime_config_surface(path: &str, classes: &[String]) -> bool {
     contains_any(
         &tokens,
         &[
-            "runner", "runtime", "agent", "server", "webcodex", "deploy", "config",
+            "runner", "runtime", "agent", "server", "zxcz", "deploy", "config",
         ],
     )
 }
@@ -941,7 +941,7 @@ impl ToolRuntime {
         let metadata_duration_ms =
             u64::try_from(metadata_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::debug!(
-            target: "webcodex::git_review",
+            target: "zxcz_server::git_review",
             operation = "git_review_summary_metadata",
             metadata_runner_observation_count = 1u64,
             metadata_duration_ms,
@@ -1093,7 +1093,7 @@ impl ToolRuntime {
         }
 
         tracing::debug!(
-            target: "webcodex::git_review",
+            target: "zxcz_server::git_review",
             operation = "read_git_review_summary",
             scope_runner_observation_count = 1u64,
             metadata_runner_observation_count = 1u64,

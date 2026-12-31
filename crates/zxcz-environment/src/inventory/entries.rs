@@ -140,12 +140,12 @@ pub(super) fn server_entries(
     record: &EnvironmentRecord,
 ) {
     let directory = root.join("server");
-    let config = directory.join("webcodex.env");
+    let config = directory.join("zxcz.env");
     add(
         inventory,
         file(
             root,
-            "server/webcodex.env",
+            "server/zxcz.env",
             "server.configuration",
             "server",
             SafetyCategory::MixedConfiguration,

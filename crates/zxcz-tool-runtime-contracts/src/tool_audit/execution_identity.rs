@@ -27,7 +27,7 @@ pub(super) fn generic_validation_digest<'a>(
     parts: impl IntoIterator<Item = &'a str>,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex-generic-validation-v1\0");
+    hasher.update(b"zxcz-generic-validation-v1\0");
     hasher.update(source.as_bytes());
     hasher.update(b"\0");
     hasher.update(purpose.as_bytes());

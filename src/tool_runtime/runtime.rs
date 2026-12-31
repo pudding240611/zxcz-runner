@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 fn new_git_diff_hunks_continuation_mac_key() -> Arc<[u8; 32]> {
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex.git-diff-hunks.runtime-mac-key.v1\0");
+    hasher.update(b"zxcz.git-diff-hunks.runtime-mac-key.v1\0");
     hasher.update(Uuid::new_v4().as_bytes());
     hasher.update(Uuid::new_v4().as_bytes());
     Arc::new(hasher.finalize().into())

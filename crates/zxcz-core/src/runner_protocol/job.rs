@@ -191,14 +191,14 @@ impl ShellJobValidationStep {
                 "run",
                 "--reporter=json",
                 "--outputFile",
-                "__WEBCODEX_JOB_REPORT__",
+                "__ZXCZ_JOB_REPORT__",
             ],
             "jest" => vec![
                 "node_modules/jest/bin/jest.js",
                 "--runInBand",
                 "--json",
                 "--outputFile",
-                "__WEBCODEX_JOB_REPORT__",
+                "__ZXCZ_JOB_REPORT__",
             ],
             _ => return None,
         };

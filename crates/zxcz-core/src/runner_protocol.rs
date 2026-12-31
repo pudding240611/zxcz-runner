@@ -16,7 +16,7 @@ pub fn workflow_project_identity(
         None => ("registered-path", registered_path),
     };
     let mut digest = Sha256::new();
-    digest.update(b"webcodex.workflow-project-registration.v2\0");
+    digest.update(b"zxcz.workflow-project-registration.v2\0");
     for component in [kind, incarnation] {
         digest.update(component.as_bytes());
         digest.update(b"\0");
@@ -70,7 +70,7 @@ pub use transport::{
     QuicRegisterFrame, RunnerEnvelope, QUIC_FRAME_MAX_BYTES, RUNNER_ENVELOPE_MAX_BYTES,
 };
 
-pub const EXTERNAL_SEARCH_REQUEST_PREFIX: &str = "# webcodex:search_project_text:v1";
+pub const EXTERNAL_SEARCH_REQUEST_PREFIX: &str = "# zxcz:search_project_text:v1";
 
 fn default_shell_true() -> bool {
     true
@@ -179,7 +179,7 @@ impl RunnerProtocolGenerationNumber {
 pub const RUNNER_PROTOCOL_GENERATION_V2: RunnerProtocolGenerationNumber =
     RunnerProtocolGenerationNumber::new(2);
 
-pub const RUNNER_QUIC_ALPN_V1: &str = "webcodex-runner/1";
+pub const RUNNER_QUIC_ALPN_V1: &str = "zxcz-runner/1";
 
 /// Baseline bounded JSON payload size for typed computer requests carried in stdin.
 pub const SHELL_COMPUTER_REQUEST_PAYLOAD_MAX_BYTES: usize = 4096;
@@ -801,7 +801,7 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub structured_script_python: bool = false;
     }
-    /// Runner-owned WebCodex-generated POSIX programs execute through an explicit
+    /// Runner-owned zxcz-generated POSIX programs execute through an explicit
     /// internal runtime instead of the configured interactive shell. Missing on
     /// older Runners is false so Control never sends the dedicated request kind to
     /// a Runner that could fall through to legacy shell dispatch.
@@ -1513,7 +1513,7 @@ impl RunnerConfigOperationResponse {
 }
 
 pub const PROJECT_ROOT_FINGERPRINT_PREFIX: &str = "wc_projroot_";
-pub const PROJECT_ROOT_IDENTITY_DOMAIN: &str = "webcodex-project-root-identity-v1";
+pub const PROJECT_ROOT_IDENTITY_DOMAIN: &str = "zxcz-project-root-identity-v1";
 
 /// Runner-owned Project lineage facts. This is descriptive identity metadata,
 /// never an authorization grant or execution-placement instruction.
@@ -1838,7 +1838,7 @@ where
 pub struct RunnerRegisterRequest {
     pub client_id: String,
     /// Stable per-process identity for the registering Runner. Generated once
-    /// by `webcodex-runner` at startup and reused for the whole process
+    /// by `zxcz-runner` at startup and reused for the whole process
     /// lifetime (including WebSocket reconnects). The server treats this as
     /// the active Runner lease identity: a successful registration with a new
     /// `agent_instance_id` explicitly takes over `client_id`, while the
@@ -4641,7 +4641,7 @@ mod envelope_tests {
 
     #[test]
     fn runner_protocol_compatibility_literals_are_exact() {
-        assert_eq!(RUNNER_QUIC_ALPN_V1, "webcodex-runner/1");
+        assert_eq!(RUNNER_QUIC_ALPN_V1, "zxcz-runner/1");
     }
 
     #[test]

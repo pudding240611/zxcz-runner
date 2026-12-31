@@ -85,7 +85,7 @@ mod tests {
         );
         let admin_user = seed_user_with_role(&db, "ops-admin", "admin");
         let admin_pat = seed_user_token_with_scopes(&db, &admin_user, SCOPE_ADMIN);
-        let project_token = format!("webcodex_{}", "a".repeat(64));
+        let project_token = format!("zxcz_{}", "a".repeat(64));
         let agent_token = format!("wc_agent_{}", "b".repeat(64));
         let cred_dir = tempfile::tempdir().unwrap();
         let cred_file = cred_dir.path().join("project.cred");

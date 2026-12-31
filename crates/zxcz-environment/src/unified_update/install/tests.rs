@@ -35,7 +35,7 @@ fn observation(outcome: UpgradeOutcome) -> UpgradeObservation {
     }
 }
 fn build(version: &str) -> zxcz_core::desktop_runtime_contract::MachineBuildInfo {
-    let mut build: zxcz_core::desktop_runtime_contract::MachineBuildInfo = serde_json::from_value(serde_json::json!({"schema_version":1,"binary":"webcodex-desktop","version":"1.2.3","git_commit":null,"git_dirty":false,"built_at":null,"target":"x86_64-unknown-linux-gnu","architecture":"x86_64","desktop_runtime_contract":{"min_generation":1,"max_generation":1}})).unwrap();
+    let mut build: zxcz_core::desktop_runtime_contract::MachineBuildInfo = serde_json::from_value(serde_json::json!({"schema_version":1,"binary":"zxcz-desktop","version":"1.2.3","git_commit":null,"git_dirty":false,"built_at":null,"target":"x86_64-unknown-linux-gnu","architecture":"x86_64","desktop_runtime_contract":{"min_generation":1,"max_generation":1}})).unwrap();
     build.version = version.into();
     build.git_commit = Some("a".repeat(40));
     build.git_dirty = Some(false);
@@ -251,13 +251,14 @@ async fn loaded_manager_install_rejects_externally_pending_handoff_before_writes
         environment_root: manager.environment_root.clone(),
         environment_id: "environment".into(),
         binaries: crate::RuntimeBinaries {
-            cli: temp.path().join("webcodex"),
-            server: temp.path().join("webcodex-server"),
-            runner: temp.path().join("webcodex-runner"),
+            cli: temp.path().join("zxcz"),
+            server: temp.path().join("zxcz-server"),
+            runner: temp.path().join("zxcz-runner"),
         },
-        desktop: Some(temp.path().join("webcodex-desktop")),
+        desktop: Some(temp.path().join("zxcz-desktop")),
         build: build("98.0.0"),
         target: identity.target,
+        brand: super::package::InstalledPackageBrand::Canonical,
     };
     let target = UpgradeTarget {
         environment_id: context.environment_id.clone(),
@@ -305,9 +306,9 @@ fn guarded_fixture() -> (
             runner_display_name: None,
             account: crate::current_account().unwrap(),
             binaries: crate::RuntimeBinaries {
-                cli: store.root().join("webcodex"),
-                server: store.root().join("webcodex-server"),
-                runner: store.root().join("webcodex-runner"),
+                cli: store.root().join("zxcz"),
+                server: store.root().join("zxcz-server"),
+                runner: store.root().join("zxcz-runner"),
             },
         },
         username: None,
@@ -323,7 +324,7 @@ fn guarded_fixture() -> (
         "programs":[],"data":null,"data_snapshot":null,
         "candidate":{"version":"1.2.3","source_sha":"a".repeat(40),
             "platform":"linux-x64","source_workflow_run_id":1,
-            "source_workflow_ref":"yyjeqhc/webcodex/.github/workflows/release-build.yml@main",
+            "source_workflow_ref":"pudding240611/zxcz-runner/.github/workflows/release-build.yml@main",
             "manifest_sha256":target.manifest_sha256,"root":store.root(),"artifacts":{}}
     })).unwrap();
     let cache = PrivateUpdateCache::open(manager.root.clone()).unwrap();

@@ -39,10 +39,7 @@ mod scope_tests {
         assert!(plist_path(&spec)
             .unwrap()
             .starts_with("/Users/alice/Library/LaunchAgents"));
-        assert_eq!(
-            target(&spec).unwrap(),
-            "gui/501/org.webcodex.webcodex-runner"
-        );
+        assert_eq!(target(&spec).unwrap(), "gui/501/org.zxcz.zxcz-runner");
         let body = render_plist(&spec).unwrap();
         assert!(!body.contains("<key>UserName</key>"));
         assert!(!body.contains("<key>GroupName</key>"));
@@ -83,7 +80,39 @@ pub(super) fn grant_service_directory(spec: &ServiceSpec, path: &Path) -> Result
 }
 
 fn label(spec: &ServiceSpec) -> String {
-    format!("org.webcodex.{}", spec.id)
+    format!("org.zxcz.{}", spec.id)
+}
+fn legacy_label(spec: &ServiceSpec) -> String {
+    format!(
+        "{}{}",
+        zxcz_core::legacy_compat::LEGACY_MACOS_LABEL_PREFIX,
+        legacy_service_id(&spec.id)
+    )
+}
+fn plist_dir(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
+    if spec.scope == ServiceScope::User {
+        Ok(scope::user_account(spec)?.1.join("Library/LaunchAgents"))
+    } else {
+        Ok(PathBuf::from(DAEMON_DIR))
+    }
+}
+fn existing_label_for_control(spec: &ServiceSpec) -> Result<String, ServiceError> {
+    if super::is_legacy_service_spec(spec) {
+        return Ok(legacy_label(spec));
+    }
+    if spec.exact_brand {
+        return Ok(label(spec));
+    }
+    let dir = plist_dir(spec)?;
+    let canonical = label(spec);
+    if dir.join(format!("{canonical}.plist")).exists() {
+        return Ok(canonical);
+    }
+    let legacy = legacy_label(spec);
+    if dir.join(format!("{legacy}.plist")).exists() {
+        return Ok(legacy);
+    }
+    Ok(canonical)
 }
 fn domain(spec: &ServiceSpec) -> Result<String, ServiceError> {
     if spec.scope == ServiceScope::User {
@@ -93,15 +122,14 @@ fn domain(spec: &ServiceSpec) -> Result<String, ServiceError> {
     }
 }
 fn target(spec: &ServiceSpec) -> Result<String, ServiceError> {
-    Ok(format!("{}/{}", domain(spec)?, label(spec)))
+    Ok(format!(
+        "{}/{}",
+        domain(spec)?,
+        existing_label_for_control(spec)?
+    ))
 }
 fn plist_path(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
-    let directory = if spec.scope == ServiceScope::User {
-        scope::user_account(spec)?.1.join("Library/LaunchAgents")
-    } else {
-        PathBuf::from(DAEMON_DIR)
-    };
-    Ok(directory.join(format!("{}.plist", label(spec))))
+    Ok(plist_dir(spec)?.join(format!("{}.plist", existing_label_for_control(spec)?)))
 }
 fn launchctl(args: &[&str]) -> Result<String, ServiceError> {
     let output = Command::new("/bin/launchctl")
@@ -161,7 +189,9 @@ fn load_state(spec: &ServiceSpec) -> Result<Option<bool>, ServiceError> {
 }
 
 pub(super) fn inspect(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
-    let expected = render_plist(spec)?;
+    let active_label = existing_label_for_control(spec)?;
+    let is_legacy = active_label != label(spec);
+    let expected = render_plist_with_label(spec, &active_label, is_legacy)?;
     let path = plist_path(spec)?;
     let loaded = load_state(spec)?;
     let running = loaded.unwrap_or(false);
@@ -459,6 +489,18 @@ fn xml(value: &str) -> Result<String, ServiceError> {
 }
 
 pub(super) fn render_plist(spec: &ServiceSpec) -> Result<String, ServiceError> {
+    if super::is_legacy_service_spec(spec) {
+        render_plist_with_label(spec, &legacy_label(spec), true)
+    } else {
+        render_plist_with_label(spec, &label(spec), false)
+    }
+}
+
+fn render_plist_with_label(
+    spec: &ServiceSpec,
+    active_label: &str,
+    is_legacy: bool,
+) -> Result<String, ServiceError> {
     let ServiceAccount::SystemUser {
         name, group, home, ..
     } = &spec.account
@@ -478,9 +520,14 @@ pub(super) fn render_plist(spec: &ServiceSpec) -> Result<String, ServiceError> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n");
     out.push_str(&format!(
         "<key>Label</key><string>{}</string>\n",
-        xml(&label(spec))?
+        xml(active_label)?
     ));
-    out.push_str(&format!("<!-- {} -->\n", xml(&ownership_marker(spec))?));
+    let marker = if is_legacy {
+        legacy_ownership_marker(spec)
+    } else {
+        ownership_marker(spec)
+    };
+    out.push_str(&format!("<!-- {} -->\n", xml(&marker)?));
     if spec.scope == ServiceScope::System {
         out.push_str(&format!(
             "<key>UserName</key><string>{}</string>\n",

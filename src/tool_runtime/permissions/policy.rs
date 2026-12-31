@@ -32,7 +32,9 @@ impl AuthoritySource {
         match self {
             Self::Default => "default",
             Self::Env => concat!("env:", "ZXCZ_AUTHORITY_MODE"),
-            Self::LegacyEnvRejected => concat!("rejected_legacy_env:", "WEBCODEX_PERMISSION_MODE"),
+            Self::LegacyEnvRejected => {
+                zxcz_core::legacy_compat::LEGACY_PERMISSION_MODE_REJECTED_SOURCE
+            }
         }
     }
 }
@@ -86,7 +88,9 @@ impl EffectiveAuthorityConfig {
         if legacy.is_some() {
             return Self::InvalidMode {
                 value:
-                    "retired WEBCODEX_PERMISSION_MODE; unset it and configure ZXCZ_AUTHORITY_MODE"
+                    format!(
+                        "retired {LEGACY_PERMISSION_MODE_ENV}; unset it and configure ZXCZ_AUTHORITY_MODE"
+                    )
                         .to_string(),
                 source: AuthoritySource::LegacyEnvRejected,
             };
@@ -322,7 +326,7 @@ mod tests {
         assert_eq!(AuthoritySource::Env.as_str(), "env:ZXCZ_AUTHORITY_MODE");
         assert_eq!(
             AuthoritySource::LegacyEnvRejected.as_str(),
-            "rejected_legacy_env:WEBCODEX_PERMISSION_MODE"
+            zxcz_core::legacy_compat::LEGACY_PERMISSION_MODE_REJECTED_SOURCE
         );
     }
 }

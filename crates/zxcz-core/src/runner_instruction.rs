@@ -9,7 +9,7 @@ pub const RUNNER_INSTRUCTION_REQUEST_KIND: &str = "runner_instruction";
 pub const RUNNER_INSTRUCTION_REQUEST_MAX_BYTES: usize = 128;
 pub const RUNNER_INSTRUCTION_RESPONSE_MAX_BYTES: usize = 192 * 1024;
 pub const RUNNER_INSTRUCTION_RESPONSE_MAX_FILES: usize = 16;
-pub const RUNNER_INSTRUCTION_RESPONSE_FORMAT: &str = "webcodex.runner_instruction_snapshot.v1";
+pub const RUNNER_INSTRUCTION_RESPONSE_FORMAT: &str = "zxcz.runner_instruction_snapshot.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,7 +92,7 @@ impl RunnerInstructionSnapshotResponse {
         for file in &mut self.files {
             let upstream = file.fingerprint.clone();
             let mut hasher = Sha256::new();
-            hasher.update(b"webcodex.runner-instruction-visible-binding.v1\0");
+            hasher.update(b"zxcz.runner-instruction-visible-binding.v1\0");
             for value in [
                 file.path.as_bytes(),
                 upstream.as_bytes(),

@@ -1,5 +1,5 @@
 //! Runner-owned output draining and bounded process-tree convergence.
-//! Native process ownership remains in `webcodex-process`; this module does not own Jobs.
+//! Native process ownership remains in `zxcz-process`; this module does not own Jobs.
 use super::output_text::{OutputTextDecoder, OutputTextSource};
 use super::shutdown::lock_unpoison;
 use std::io::Read;
@@ -283,7 +283,7 @@ pub(crate) fn drain_and_join_reader_threads_until(
 /// Forcefully terminate the entire process tree owned by a job.
 ///
 /// The platform detail (SIGKILL to a private process group on Unix,
-/// `TerminateJobObject` on Windows) stays inside `webcodex-process`.
+/// `TerminateJobObject` on Windows) stays inside `zxcz-process`.
 pub(crate) fn terminate_managed_tree(child: &Arc<Mutex<ManagedChild>>) -> Result<(), String> {
     lock_unpoison(child)
         .terminate_tree()

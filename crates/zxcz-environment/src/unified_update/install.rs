@@ -28,6 +28,7 @@ pub enum LaunchOutcome {
 /// OS authorization and process handoff, never candidate or journal authority.
 pub struct LaunchRequest<'a> {
     pub cli: &'a std::path::Path,
+    pub brand: super::InstalledPackageBrand,
     pub receipt: &'a std::path::Path,
     pub candidate: &'a std::path::Path,
     pub installer: &'a std::path::Path,
@@ -218,6 +219,7 @@ impl UpdateManager {
             let outcome = adapter
                 .launch(LaunchRequest {
                     cli: &context.binaries.cli,
+                    brand: context.brand,
                     receipt: &receipt,
                     candidate: &candidate,
                     installer: &package,

@@ -881,7 +881,7 @@ fn prepare_frozen_git_context(
     let current_branch = head_text.strip_prefix("ref: refs/heads/");
 
     let tempdir = tempfile::Builder::new()
-        .prefix("webcodex-git-snap-")
+        .prefix("zxcz-git-snap-")
         .tempdir()
         .map_err(|_| "git_frozen_dir_failed".to_string())?;
     let frozen_git_dir = tempdir.path().to_path_buf();
@@ -1509,7 +1509,7 @@ fn probe_configured_worktree_safe(
     use std::os::unix::fs::PermissionsExt;
 
     let tempdir = tempfile::Builder::new()
-        .prefix("webcodex-git-wt-")
+        .prefix("zxcz-git-wt-")
         .tempdir()
         .map_err(|_| "git_frozen_dir_failed".to_string())?;
     let probe_dir = tempdir.path();

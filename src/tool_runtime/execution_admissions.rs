@@ -40,7 +40,7 @@ pub(crate) fn compute_execution_request_fingerprint(
     payload: &Value,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex.execution-admission.v1\0");
+    hasher.update(b"zxcz.execution-admission.v1\0");
     hasher.update(tool.as_bytes());
     hasher.update(b"\0");
     hasher.update(project_id.as_bytes());

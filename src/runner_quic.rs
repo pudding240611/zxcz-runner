@@ -121,7 +121,7 @@ fn build_server_crypto(
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("failed to build rustls server config: {}", e))?;
-    server_crypto.alpn_protocols = vec![quic_cfg.alpn.as_bytes().to_vec()];
+    server_crypto.alpn_protocols = zxcz_core::legacy_compat::quic_alpn_protocols(&quic_cfg.alpn);
     quinn::crypto::rustls::QuicServerConfig::try_from(server_crypto)
         .map_err(|e| format!("failed to build quinn server crypto: {}", e))
 }

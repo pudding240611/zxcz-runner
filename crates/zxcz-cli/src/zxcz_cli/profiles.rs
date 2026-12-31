@@ -44,7 +44,7 @@ pub(crate) fn client_profile_user_token_file_for_scope(
 ) -> Result<PathBuf, String> {
     Ok(
         client_output_dir_for_profile(&client_base_dir_for_scope(scope)?, profile)
-            .join("webcodex-user-token"),
+            .join("zxcz-user-token"),
     )
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn client_profile_runner_token_file_for_scope(
 ) -> Result<PathBuf, String> {
     Ok(
         client_output_dir_for_profile(&client_base_dir_for_scope(scope)?, profile)
-            .join("webcodex-runner-token"),
+            .join("zxcz-runner-token"),
     )
 }
 
@@ -71,7 +71,7 @@ pub(crate) fn runner_service_file_for_scope(
         ServiceScope::System => PathBuf::from("/etc/systemd/system"),
     };
     if profile == Some("server") {
-        let legacy = directory.join("webcodex-runner-server.service");
+        let legacy = directory.join(zxcz_core::legacy_compat::LEGACY_RUNNER_SERVER_UNIT);
         if legacy.exists() {
             return Ok(legacy);
         }
@@ -89,8 +89,11 @@ pub(crate) fn runner_service_file_for_scope(
         return Ok(canonical);
     }
     let legacy_name = match profile {
-        Some(profile) => format!("webcodex-runner-{profile}.service"),
-        None => "webcodex-runner.service".to_string(),
+        Some(profile) => format!(
+            "{}{profile}.service",
+            zxcz_core::legacy_compat::LEGACY_RUNNER_UNIT_PREFIX
+        ),
+        None => zxcz_core::legacy_compat::LEGACY_RUNNER_SERVICE_UNIT.to_string(),
     };
     let legacy = directory.join(legacy_name);
     if legacy.exists() {
@@ -118,10 +121,9 @@ pub(crate) fn validate_runner_service_file_not_server_unit(
     let Some(file_name) = service_file.file_name().and_then(|name| name.to_str()) else {
         return Ok(());
     };
-    if matches!(
-        file_name,
-        "zxcz-runner-server.service" | "webcodex-server.service" | "webcodex.service"
-    ) {
+    if file_name == "zxcz-runner-server.service"
+        || zxcz_core::legacy_compat::LEGACY_SERVER_UNITS.contains(&file_name)
+    {
         return Err(format!(
             "runner --service-file cannot use reserved Server unit name '{file_name}'"
         ));
@@ -205,11 +207,11 @@ pub(crate) fn client_profile_project_registry_dir(profile: &str) -> Result<PathB
 }
 
 pub(crate) fn client_profile_user_token_file(profile: &str) -> Result<PathBuf, String> {
-    Ok(client_profile_dir(profile)?.join("webcodex-user-token"))
+    Ok(client_profile_dir(profile)?.join("zxcz-user-token"))
 }
 
 pub(crate) fn client_profile_runner_token_file(profile: &str) -> Result<PathBuf, String> {
-    Ok(client_profile_dir(profile)?.join("webcodex-runner-token"))
+    Ok(client_profile_dir(profile)?.join("zxcz-runner-token"))
 }
 
 #[cfg(test)]

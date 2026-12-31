@@ -38,22 +38,71 @@ mod source;
 mod strict_json;
 
 pub use cache::PrivateUpdateCache;
+pub use install::package::InstalledPackageBrand;
 #[cfg(unix)]
-pub use installer::{apply_verified_installer, verify_installed_update_cli, InstallerLaunchNotice};
-pub use network::{fetch_release, http_client, read_response, ReleaseArtifacts};
-pub use source::{verify_source_manifest, verify_source_manifest_for_flavor, UpdateSource};
+pub use installer::{
+    apply_verified_installer, verify_installed_update_cli, verify_installed_update_cli_for_brand,
+    InstallerLaunchNotice,
+};
+pub use network::{
+    fetch_release, fetch_release_for_brand, http_client, read_response, ReleaseArtifacts,
+};
+pub use source::{
+    verify_source_manifest, verify_source_manifest_for_flavor,
+    verify_source_manifest_for_flavor_and_brand, UpdateSource,
+};
 pub(crate) use strict_json::{deserialize_unique, parse as strict_json};
+
+pub(crate) fn brand_asset_prefix(brand: InstalledPackageBrand) -> &'static str {
+    match brand {
+        InstalledPackageBrand::Canonical => "zxcz",
+        InstalledPackageBrand::Legacy => zxcz_core::legacy_compat::LEGACY_SERVICE_NAME,
+    }
+}
+
+pub(crate) fn release_asset_url_for_repo(
+    repo: &str,
+    version: &str,
+    asset: &str,
+) -> UpdateResult<String> {
+    if !stable_version(version) || asset.is_empty() || asset.contains('/') {
+        return Err(UpdateError::ManifestInvalid);
+    }
+    Ok(format!(
+        "https://github.com/{repo}/releases/download/v{version}/{asset}"
+    ))
+}
+
+pub(crate) fn matches_brand_asset_url(
+    url: &str,
+    version: &str,
+    asset: &str,
+    brand: InstalledPackageBrand,
+) -> UpdateResult<bool> {
+    if url == release_asset_url(version, asset)? {
+        return Ok(true);
+    }
+    if matches!(brand, InstalledPackageBrand::Legacy) {
+        return Ok(url
+            == release_asset_url_for_repo(
+                zxcz_core::legacy_compat::LEGACY_OFFICIAL_REPOSITORY,
+                version,
+                asset,
+            )?);
+    }
+    Ok(false)
+}
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const OFFICIAL_REPOSITORY: &str = "yyjeqhc/webcodex";
+pub const OFFICIAL_REPOSITORY: &str = "pudding240611/zxcz-runner";
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 pub const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 // Matches the retained release bundle's per-member ceiling.
 pub const MAX_INSTALLER_BYTES: u64 = 768 * 1024 * 1024;
-pub const RUNTIME_BINARIES: [&str; 3] = ["webcodex", "webcodex-server", "webcodex-runner"];
+pub const RUNTIME_BINARIES: [&str; 3] = ["zxcz", "zxcz-server", "zxcz-runner"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -151,7 +200,19 @@ impl RuntimePlatform {
     }
 
     pub fn source_filename(self, version: &str) -> String {
-        format!("webcodex-source-v{version}-{}.json", self.as_str())
+        self.source_filename_for_brand(version, InstalledPackageBrand::Canonical)
+    }
+
+    pub(crate) fn source_filename_for_brand(
+        self,
+        version: &str,
+        brand: InstalledPackageBrand,
+    ) -> String {
+        format!(
+            "{}-source-v{version}-{}.json",
+            brand_asset_prefix(brand),
+            self.as_str()
+        )
     }
 }
 
@@ -190,20 +251,45 @@ impl PackageFlavor {
     }
     pub const fn components(self) -> &'static [&'static str] {
         match self {
-            Self::Full => &[
-                "webcodex",
-                "webcodex-server",
-                "webcodex-runner",
-                "webcodex-desktop",
-            ],
+            Self::Full => &["zxcz", "zxcz-server", "zxcz-runner", "zxcz-desktop"],
             Self::Runtime => &RUNTIME_BINARIES,
         }
     }
+    pub(crate) const fn components_for_brand(
+        self,
+        brand: InstalledPackageBrand,
+    ) -> &'static [&'static str] {
+        const LEGACY_FULL: [&str; 4] = [
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[0],
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[1],
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2],
+            zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+        ];
+        match (self, brand) {
+            (Self::Full, InstalledPackageBrand::Canonical) => {
+                &["zxcz", "zxcz-server", "zxcz-runner", "zxcz-desktop"]
+            }
+            (Self::Runtime, InstalledPackageBrand::Canonical) => &RUNTIME_BINARIES,
+            (Self::Full, InstalledPackageBrand::Legacy) => &LEGACY_FULL,
+            (Self::Runtime, InstalledPackageBrand::Legacy) => {
+                &zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES
+            }
+        }
+    }
     pub fn source_filename(self, platform: RuntimePlatform, version: &str) -> String {
+        self.source_filename_for_brand(platform, version, InstalledPackageBrand::Canonical)
+    }
+    pub(crate) fn source_filename_for_brand(
+        self,
+        platform: RuntimePlatform,
+        version: &str,
+        brand: InstalledPackageBrand,
+    ) -> String {
         match self {
-            Self::Full => platform.source_filename(version),
+            Self::Full => platform.source_filename_for_brand(version, brand),
             Self::Runtime => format!(
-                "webcodex-runtime-source-v{version}-{}.json",
+                "{}-runtime-source-v{version}-{}.json",
+                brand_asset_prefix(brand),
                 platform.as_str()
             ),
         }
@@ -302,9 +388,27 @@ impl InstallerTarget {
         self.flavor.source_filename(self.platform, version)
     }
 
+    pub(crate) fn source_filename_for_brand(
+        self,
+        version: &str,
+        brand: InstalledPackageBrand,
+    ) -> String {
+        self.flavor
+            .source_filename_for_brand(self.platform, version, brand)
+    }
+
     pub fn installer_filename(self, version: &str) -> String {
+        self.installer_filename_for_brand(version, InstalledPackageBrand::Canonical)
+    }
+
+    pub(crate) fn installer_filename_for_brand(
+        self,
+        version: &str,
+        brand: InstalledPackageBrand,
+    ) -> String {
         format!(
-            "webcodex-{}-v{version}-{}.{}",
+            "{}-{}-v{version}-{}.{}",
+            brand_asset_prefix(brand),
             if self.flavor.is_full() {
                 "unified"
             } else {
@@ -412,13 +516,27 @@ pub struct UnifiedInstallerManifest {
 }
 impl UnifiedInstallerManifest {
     pub fn parse(bytes: &[u8], version: &str) -> UpdateResult<Self> {
+        Self::parse_for_brand(bytes, version, InstalledPackageBrand::Canonical)
+    }
+    pub(crate) fn parse_for_brand(
+        bytes: &[u8],
+        version: &str,
+        brand: InstalledPackageBrand,
+    ) -> UpdateResult<Self> {
         if bytes.len() as u64 > MAX_MANIFEST_BYTES {
             return Err(UpdateError::ManifestInvalid);
         }
         let value = strict_json(bytes).map_err(|_| UpdateError::ManifestInvalid)?;
-        Self::parse_value(value, version, 1)
+        Self::parse_value(value, version, 1, brand)
     }
     pub fn parse_v2(bytes: &[u8], version: &str) -> UpdateResult<Self> {
+        Self::parse_v2_for_brand(bytes, version, InstalledPackageBrand::Canonical)
+    }
+    pub(crate) fn parse_v2_for_brand(
+        bytes: &[u8],
+        version: &str,
+        brand: InstalledPackageBrand,
+    ) -> UpdateResult<Self> {
         if bytes.len() as u64 > MAX_MANIFEST_BYTES {
             return Err(UpdateError::ManifestInvalid);
         }
@@ -434,7 +552,7 @@ impl UnifiedInstallerManifest {
             .as_object_mut()
             .ok_or(UpdateError::ManifestInvalid)?
             .remove("schema_version");
-        Self::parse_value(value, version, 2)
+        Self::parse_value(value, version, 2, brand)
     }
     /// Deterministic compatibility projection; v2 remains the only catalog
     /// authority. The generated legacy view contains the unchanged Full set.
@@ -448,6 +566,7 @@ impl UnifiedInstallerManifest {
         value: serde_json::Value,
         version: &str,
         catalog_version: u16,
+        brand: InstalledPackageBrand,
     ) -> UpdateResult<Self> {
         for target in InstallerTarget::ALL {
             if value
@@ -470,25 +589,30 @@ impl UnifiedInstallerManifest {
                     .filter(|_| catalog_version == 2),
             )
             .collect();
+        let expected_binaries = match brand {
+            InstalledPackageBrand::Canonical => RUNTIME_BINARIES,
+            InstalledPackageBrand::Legacy => zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+        };
         if !stable_version(version)
             || manifest.version != version
-            || manifest.binaries != RUNTIME_BINARIES
+            || manifest.binaries != expected_binaries
             || manifest.artifacts.len() != RuntimePlatform::ALL.len()
             || manifest.installers.len() != targets.len()
         {
             return Err(UpdateError::ManifestInvalid);
         }
+        let prefix = brand_asset_prefix(brand);
         for platform in RuntimePlatform::ALL {
             let runtime = manifest
                 .artifacts
                 .get(&platform)
                 .ok_or(UpdateError::ManifestInvalid)?;
-            if runtime.url
-                != release_asset_url(
-                    version,
-                    &format!("webcodex-v{version}-{}.tar.gz", platform.as_str()),
-                )?
-                || !valid_sha256(&runtime.sha256)
+            if !matches_brand_asset_url(
+                &runtime.url,
+                version,
+                &format!("{prefix}-v{version}-{}.tar.gz", platform.as_str()),
+                brand,
+            )? || !valid_sha256(&runtime.sha256)
             {
                 return Err(UpdateError::ManifestInvalid);
             }
@@ -499,15 +623,19 @@ impl UnifiedInstallerManifest {
                 .installers
                 .get(&key)
                 .ok_or(UpdateError::ManifestInvalid)?;
-            let filename = target.installer_filename(version);
+            let filename = target.installer_filename_for_brand(version, brand);
             if !target.valid()
                 || entry.flavor != target.flavor
                 || entry.platform != target.platform
                 || entry.format != target.format
                 || entry.filename != filename
-                || entry.url != release_asset_url(version, &filename)?
-                || entry.source_manifest_url
-                    != release_asset_url(version, &target.source_filename(version))?
+                || !matches_brand_asset_url(&entry.url, version, &filename, brand)?
+                || !matches_brand_asset_url(
+                    &entry.source_manifest_url,
+                    version,
+                    &target.source_filename_for_brand(version, brand),
+                    brand,
+                )?
                 || !valid_sha256(&entry.sha256)
                 || !valid_sha256(&entry.source_manifest_sha256)
             {

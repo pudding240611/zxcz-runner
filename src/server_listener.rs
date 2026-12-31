@@ -19,7 +19,7 @@ struct ActivationMetadata {
 #[cfg(target_os = "linux")]
 const SYSTEMD_LISTEN_FD_START: i32 = 3;
 #[cfg(any(target_os = "linux", test))]
-const HTTP_FD_NAME: &str = "webcodex-http";
+const HTTP_FD_NAME: &str = "zxcz-http";
 
 #[cfg(target_os = "linux")]
 static PREPARED_ACTIVATION_METADATA: std::sync::OnceLock<Option<ActivationMetadata>> =
@@ -65,7 +65,7 @@ fn activation_metadata_from_values(
     }
     let fd_name = listen_fdnames.map(str::to_string);
     if let Some(name) = fd_name.as_deref() {
-        if name != HTTP_FD_NAME {
+        if name != HTTP_FD_NAME && name != zxcz_core::legacy_compat::LEGACY_HTTP_FD_NAME {
             return Err(format!(
                 "invalid systemd socket activation: expected LISTEN_FDNAMES={HTTP_FD_NAME:?}, got {name:?}"
             ));

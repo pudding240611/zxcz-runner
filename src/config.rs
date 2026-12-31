@@ -51,13 +51,13 @@ fn env_var_with_legacy(primary: &str, legacy: &str) -> Result<Option<String>, St
 fn env_token() -> Result<Option<String>, String> {
     let (var_name, raw) = if let Some(raw) = std::env::var_os("ZXCZ_TOKEN") {
         ("ZXCZ_TOKEN", raw)
-    } else if let Some(raw) = std::env::var_os("WEBCODEX_TOKEN") {
+    } else if let Some(raw) = std::env::var_os(zxcz_core::legacy_compat::LEGACY_ENV_TOKEN) {
         tracing::warn!(
-            legacy_var = "WEBCODEX_TOKEN",
+            legacy_var = zxcz_core::legacy_compat::LEGACY_ENV_TOKEN,
             canonical_var = "ZXCZ_TOKEN",
             "using deprecated environment variable; migrate to ZXCZ_TOKEN"
         );
-        ("WEBCODEX_TOKEN", raw)
+        (zxcz_core::legacy_compat::LEGACY_ENV_TOKEN, raw)
     } else {
         return Ok(None);
     };
@@ -381,7 +381,7 @@ pub(crate) fn tool_request_trace_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    env_var_with_legacy("ZXCZ_DATA", "WEBCODEX_DATA")
+    env_var_with_legacy("ZXCZ_DATA", zxcz_core::legacy_compat::LEGACY_ENV_DATA)
         .ok()
         .flatten()
         .map(PathBuf::from)
@@ -412,7 +412,10 @@ pub(crate) fn mcp_compact_schemas_override() -> Option<bool> {
 
 pub(crate) fn load_startup_env_files() -> Result<Vec<EnvFileLoad>, String> {
     scrub_retired_tunnel_env();
-    if let Some(path) = env_var_with_legacy("ZXCZ_ENV_FILE", "WEBCODEX_ENV_FILE")? {
+    if let Some(path) = env_var_with_legacy(
+        "ZXCZ_ENV_FILE",
+        zxcz_core::legacy_compat::LEGACY_ENV_ENV_FILE,
+    )? {
         return Ok(vec![load_env_file(Path::new(&path))?]);
     }
     let mut candidates = vec![PathBuf::from("./zxcz.env")];
@@ -437,9 +440,9 @@ impl Config {
     /// expose the Server without authentication.
     pub fn from_env() -> Result<Self, String> {
         let config = Self {
-            addr: env_var_with_legacy("ZXCZ_ADDR", "WEBCODEX_ADDR")?
+            addr: env_var_with_legacy("ZXCZ_ADDR", zxcz_core::legacy_compat::LEGACY_ENV_ADDR)?
                 .unwrap_or_else(|| DEFAULT_ADDR.to_string()),
-            data_dir: env_var_with_legacy("ZXCZ_DATA", "WEBCODEX_DATA")?
+            data_dir: env_var_with_legacy("ZXCZ_DATA", zxcz_core::legacy_compat::LEGACY_ENV_DATA)?
                 .map(PathBuf::from)
                 .unwrap_or_else(default_server_data_dir),
             token: env_token()?,
@@ -491,7 +494,7 @@ fn probe_db_file(path: &Path) -> std::io::Result<Option<u64>> {
 
 pub fn resolve_db_path_in_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
     let canonical = data_dir.join("zxcz.db");
-    let legacy = data_dir.join("webcodex.db");
+    let legacy = data_dir.join(zxcz_core::legacy_compat::LEGACY_DB_FILENAME);
     let canonical_len = probe_db_file(&canonical)?;
     let legacy_len = probe_db_file(&legacy)?;
 
@@ -500,7 +503,7 @@ pub fn resolve_db_path_in_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
             tracing::warn!(
                 canonical_path = %canonical.display(),
                 legacy_path = %legacy.display(),
-                "ignoring empty zxcz.db because non-empty legacy webcodex.db exists; remove empty zxcz.db or migrate webcodex.db during maintenance"
+                "ignoring empty zxcz.db because non-empty legacy database exists; remove empty zxcz.db or migrate legacy database during maintenance"
             );
             Ok(legacy)
         }
@@ -508,7 +511,7 @@ pub fn resolve_db_path_in_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
             tracing::warn!(
                 canonical_path = %canonical.display(),
                 legacy_path = %legacy.display(),
-                "both zxcz.db and legacy webcodex.db are non-empty; selecting zxcz.db as the active database"
+                "both zxcz.db and legacy database are non-empty; selecting zxcz.db as the active database"
             );
             Ok(canonical)
         }
@@ -555,7 +558,7 @@ mod tests {
         let cfg = QuicServerConfig::default();
         assert!(!cfg.enabled);
         assert_eq!(cfg.listen, "0.0.0.0:8443");
-        assert_eq!(cfg.alpn, "webcodex-runner/1");
+        assert_eq!(cfg.alpn, "zxcz-runner/1");
         // A disabled config is always valid (no cert/key required).
         assert!(cfg.validate().is_ok());
     }
@@ -568,7 +571,7 @@ mod tests {
             listen: "0.0.0.0:8443".to_string(),
             cert: PathBuf::new(),
             key: PathBuf::from("/tmp/key.pem"),
-            alpn: "webcodex-runner/1".to_string(),
+            alpn: "zxcz-runner/1".to_string(),
         };
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("ZXCZ_QUIC_CERT"), "err was: {err}");
@@ -579,7 +582,7 @@ mod tests {
             listen: "0.0.0.0:8443".to_string(),
             cert: PathBuf::from("/tmp/cert.pem"),
             key: PathBuf::new(),
-            alpn: "webcodex-runner/1".to_string(),
+            alpn: "zxcz-runner/1".to_string(),
         };
         let err = cfg.validate().unwrap_err();
         assert!(err.contains("ZXCZ_QUIC_KEY"), "err was: {err}");
@@ -592,7 +595,7 @@ mod tests {
             listen: "0.0.0.0:8443".to_string(),
             cert: PathBuf::from("/definitely/does/not/exist/cert.pem"),
             key: PathBuf::from("/definitely/does/not/exist/key.pem"),
-            alpn: "webcodex-runner/1".to_string(),
+            alpn: "zxcz-runner/1".to_string(),
         };
         let err = cfg.validate().unwrap_err();
         // Names the missing path without dumping file contents.
@@ -627,7 +630,7 @@ mod tests {
         let cfg = QuicServerConfig::from_env();
         assert!(!cfg.enabled);
         assert_eq!(cfg.listen, "0.0.0.0:8443");
-        assert_eq!(cfg.alpn, "webcodex-runner/1");
+        assert_eq!(cfg.alpn, "zxcz-runner/1");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::{UpdateError, UpdateResult};
 use std::path::{Path, PathBuf};
 
-pub const DESKTOP_DATA_DIR_ENV: &str = "WEBCODEX_DESKTOP_DATA_DIR";
+pub const DESKTOP_DATA_DIR_ENV: &str = "ZXCZ_DESKTOP_DATA_DIR";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopDataDirSource {
@@ -143,7 +143,7 @@ fn invalid_data_dir(path: &Path, reason: DesktopDataDirFailureReason) -> Desktop
 pub fn default_desktop_data_dir() -> UpdateResult<PathBuf> {
     let default = dirs::data_local_dir()
         .ok_or(UpdateError::CacheUnavailable)?
-        .join("dev.webcodex.desktop");
+        .join("dev.zxcz.desktop");
     resolve(default).map(|dir| dir.effective)
 }
 

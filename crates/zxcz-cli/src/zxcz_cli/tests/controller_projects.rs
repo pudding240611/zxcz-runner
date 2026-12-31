@@ -481,7 +481,7 @@ fn default_user_credential_falls_back_only_for_zero_enrollment_matches() {
     let identity = config_path.canonicalize().unwrap();
     let base = tmp.path().join("enrollments");
     let bases = [base.clone()];
-    let sibling = detached.join("webcodex-user-token");
+    let sibling = detached.join("zxcz-user-token");
     std::fs::write(&sibling, "sibling-fixture").unwrap();
     assert_eq!(
         default_token_file_in_bases(&config_path, &identity, &view, &bases).unwrap(),
@@ -528,7 +528,7 @@ fn user_credential_precedence_and_flat_runner_layout_are_shared() {
         "[server]\nmode='remote'\nurl='https://credential-fixture.example.test'\n[runner]\nconfig={runner:?}\n"
     )).unwrap();
     let view = runner_view(&runner).unwrap();
-    let sibling = tmp.path().join("webcodex-user-token");
+    let sibling = tmp.path().join("zxcz-user-token");
     assert!(read_user_token(&config, &view, None)
         .unwrap_err()
         .contains("failed to read"));

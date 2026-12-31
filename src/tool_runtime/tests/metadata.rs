@@ -1779,7 +1779,7 @@ async fn runtime_status_with_no_projects_returns_configured_false() {
     let result = runtime.dispatch(runtime_status_call()).await;
     assert!(result.success, "{:?}", result.error);
     let out = &result.output;
-    assert_eq!(out["service"], "webcodex");
+    assert_eq!(out["service"], "zxcz");
     assert_eq!(out["version"], env!("CARGO_PKG_VERSION"));
     assert!(out["server_time"].is_i64());
     assert!(out["pid"].is_i64());
@@ -2221,7 +2221,7 @@ async fn runtime_status_quic_disabled_is_non_sensitive() {
     assert!(result.success);
     assert_eq!(result.output["quic"]["enabled"], false);
     assert_eq!(result.output["quic"]["listen"], "0.0.0.0:8443");
-    assert_eq!(result.output["quic"]["alpn"], "webcodex-runner/1");
+    assert_eq!(result.output["quic"]["alpn"], "zxcz-runner/1");
     assert_eq!(result.output["quic"]["listener_started"], false);
     assert!(result.output["quic"]["last_error"].is_null());
     let serialized = serde_json::to_string(&result.output).unwrap();
@@ -2237,7 +2237,7 @@ async fn runtime_status_quic_enabled_error_is_sanitized() {
         listen: "0.0.0.0:8443".to_string(),
         cert: PathBuf::from("/secret/certs/fullchain.pem"),
         key: PathBuf::from("/secret/certs/privkey.pem"),
-        alpn: "webcodex-runner/1".to_string(),
+        alpn: "zxcz-runner/1".to_string(),
     };
     let status = Arc::new(std::sync::Mutex::new(quic_cfg.runtime_status()));
     status
@@ -2272,7 +2272,7 @@ async fn runtime_status_quic_started_reports_listen_and_alpn() {
         listen: "127.0.0.1:9443".to_string(),
         cert: PathBuf::from("/hidden/cert.pem"),
         key: PathBuf::from("/hidden/key.pem"),
-        alpn: "webcodex-runner/1".to_string(),
+        alpn: "zxcz-runner/1".to_string(),
     };
     let status = Arc::new(std::sync::Mutex::new(quic_cfg.runtime_status()));
     status.lock().unwrap().mark_started();
@@ -2288,7 +2288,7 @@ async fn runtime_status_quic_started_reports_listen_and_alpn() {
     assert!(result.success);
     assert_eq!(result.output["quic"]["enabled"], true);
     assert_eq!(result.output["quic"]["listen"], "127.0.0.1:9443");
-    assert_eq!(result.output["quic"]["alpn"], "webcodex-runner/1");
+    assert_eq!(result.output["quic"]["alpn"], "zxcz-runner/1");
     assert_eq!(result.output["quic"]["listener_started"], true);
     assert!(result.output["quic"]["last_error"].is_null());
     let serialized = serde_json::to_string(&result.output).unwrap();

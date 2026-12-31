@@ -187,7 +187,7 @@ fn search_path_is_missing(policy: &RunnerPolicy, cwd: Option<&str>, payload: &Va
 
 fn search_path_not_found_result(started: Instant) -> CommandResult {
     let stdout = json!({
-        "webcodex_search": {
+        zxcz_core::legacy_compat::WIRE_SEARCH_MARKER_KEY: {
             "backend": "native",
             "feature_unavailable": false,
             "path_status": "not_found",

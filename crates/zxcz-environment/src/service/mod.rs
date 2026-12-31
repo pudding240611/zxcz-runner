@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::{has_test_system_unit_dir_override, set_test_systemd_overrides};
 mod log;
 mod scope;
 pub use scope::ServiceScope;
@@ -57,8 +59,8 @@ pub struct ServiceSpec {
     /// Persisted manager namespace. Old specs remain System; never guess on resume.
     #[serde(default, skip_serializing_if = "ServiceScope::is_system")]
     pub scope: ServiceScope,
-    /// Platform-independent service basename, e.g. `webcodex` or
-    /// `webcodex-runner`; the Linux unit is `<id>.service`.
+    /// Platform-independent service basename, e.g. `zxcz` or
+    /// `zxcz-runner`; the Linux unit is `<id>.service`.
     pub id: String,
     pub component: Component,
     pub program: PathBuf,
@@ -73,6 +75,15 @@ pub struct ServiceSpec {
     /// native profile; Windows-specific environment injection is unsupported.
     pub environment: BTreeMap<String, String>,
     pub linux_socket: Option<LinuxSocketSpec>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact_brand: bool,
+}
+
+impl ServiceSpec {
+    pub fn with_exact_brand(mut self) -> Self {
+        self.exact_brand = true;
+        self
+    }
 }
 
 impl fmt::Debug for ServiceSpec {
@@ -253,6 +264,16 @@ impl ServiceManager {
     /// Fresh service checks for lifecycle decisions.
     pub(crate) fn inspect_for_control(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
         Self::inspect(spec)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn render_unit_for_test(spec: &ServiceSpec) -> Result<String, ServiceError> {
+        linux::render_unit(spec)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn render_socket_for_test(spec: &ServiceSpec) -> Result<String, ServiceError> {
+        linux::render_socket(spec)
     }
 
     /// Observe the owner and its live action PID.
@@ -619,7 +640,7 @@ fn check_owned(status: &ServiceStatus) -> Result<(), ServiceError> {
         )),
         Ownership::Foreign => Err(ServiceError::new(
             ServiceErrorCode::ForeignService,
-            "service exists but does not match WebCodex ownership and configuration",
+            "service exists but does not match zxcz ownership and configuration",
         )),
         Ownership::Unknown => Err(ServiceError::new(
             ServiceErrorCode::OwnershipUnknown,
@@ -639,10 +660,43 @@ fn hex_identity(value: &str) -> String {
 
 fn ownership_marker(spec: &ServiceSpec) -> String {
     format!(
-        "WebCodex managed v1 component={} identity={}",
+        "zxcz managed v1 component={} identity={}",
         spec.component.as_str(),
         hex_identity(&spec.config_identity)
     )
+}
+
+#[cfg(unix)]
+fn legacy_ownership_marker(spec: &ServiceSpec) -> String {
+    format!(
+        "{} managed v1 component={} identity={}",
+        zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+        spec.component.as_str(),
+        hex_identity(&spec.config_identity)
+    )
+}
+
+#[cfg(unix)]
+pub(crate) fn legacy_service_id(id: &str) -> String {
+    if let Some(rest) = id.strip_prefix("zxcz") {
+        format!("{}{rest}", zxcz_core::legacy_compat::LEGACY_SERVICE_NAME)
+    } else {
+        id.to_owned()
+    }
+}
+
+pub(crate) fn is_legacy_service_spec(spec: &ServiceSpec) -> bool {
+    let legacy_tunnel = format!("{}-tunnel", zxcz_core::legacy_compat::LEGACY_SERVICE_NAME);
+    spec.id == zxcz_core::legacy_compat::LEGACY_SERVICE_NAME
+        || spec
+            .id
+            .starts_with(zxcz_core::legacy_compat::LEGACY_RUNNER_UNIT_PREFIX)
+        || spec.id == legacy_tunnel
+        || spec
+            .program
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES.contains(&name))
 }
 
 #[cfg(unix)]
@@ -683,7 +737,7 @@ mod tests {
     fn runner_requires_real_account() {
         let mut spec = sample_spec();
         spec.account = ServiceAccount::WindowsVirtual {
-            name: "NT SERVICE\\WebCodex".into(),
+            name: "NT SERVICE\\zxcz".into(),
         };
         assert_eq!(
             validate_spec(&spec).unwrap_err().code,
@@ -750,11 +804,11 @@ mod tests {
     pub(super) fn sample_spec() -> ServiceSpec {
         ServiceSpec {
             scope: ServiceScope::System,
-            id: "webcodex-runner".into(),
+            id: "zxcz-runner".into(),
             component: Component::Runner,
-            program: PathBuf::from("/usr/bin/webcodex-runner"),
-            args: vec!["--config".into(), "/var/lib/webcodex/runner.toml".into()],
-            working_directory: PathBuf::from("/var/lib/webcodex"),
+            program: PathBuf::from("/usr/bin/zxcz-runner"),
+            args: vec!["--config".into(), "/var/lib/zxcz/runner.toml".into()],
+            working_directory: PathBuf::from("/var/lib/zxcz"),
             account: ServiceAccount::SystemUser {
                 name: "alice".into(),
                 group: Some("alice".into()),
@@ -765,6 +819,7 @@ mod tests {
             env_file: None,
             environment: BTreeMap::new(),
             linux_socket: None,
+            exact_brand: false,
         }
     }
 }

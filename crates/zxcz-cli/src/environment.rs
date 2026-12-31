@@ -426,7 +426,7 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
                         return Err("Specify --create or --join URL".into());
                     }
                     let choice = prompt(
-                        "Create a WebCodex environment or join an existing one? [create/join]: ",
+                        "Create a zxcz environment or join an existing one? [create/join]: ",
                     )?;
                     match choice.trim() {
                         "create" => input.create = true,
@@ -489,7 +489,11 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
                     secrets.pairing_code =
                         Some(Secret::new(secret_prompt("One-time pairing code: ")?));
                 } else if !request.local_runner()
-                    && !store.root().join("webcodex-user-token").exists()
+                    && !store.root().join("zxcz-user-token").exists()
+                    && !store
+                        .root()
+                        .join(zxcz_core::legacy_compat::LEGACY_USER_TOKEN_FILENAME)
+                        .exists()
                     && secrets.user_token.is_none()
                 {
                     secrets.user_token = Some(Secret::new(secret_prompt(

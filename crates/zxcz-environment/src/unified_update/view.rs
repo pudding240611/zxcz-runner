@@ -4,12 +4,7 @@ use serde::{Deserialize, Serialize};
 use zxcz_core::desktop_runtime_contract::MachineBuildInfo;
 
 pub const MAX_UPDATE_VIEW_BYTES: usize = 64 * 1024;
-pub const UPDATE_COMPONENTS: [&str; 4] = [
-    "webcodex-desktop",
-    "webcodex",
-    "webcodex-server",
-    "webcodex-runner",
-];
+pub const UPDATE_COMPONENTS: [&str; 4] = ["zxcz-desktop", "zxcz", "zxcz-server", "zxcz-runner"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

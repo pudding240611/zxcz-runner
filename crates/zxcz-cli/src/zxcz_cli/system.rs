@@ -292,7 +292,7 @@ pub(crate) fn read_optional_token(
 pub(crate) fn validate_user_api_token(token: &str) -> Result<(), String> {
     if token.trim().starts_with("wc_agent_") {
         return Err(
-            "This is a Runner transport token and cannot be used for project/runtime APIs. Use the generated webcodex-user-token instead."
+            "This is a Runner transport token and cannot be used for project/runtime APIs. Use the generated zxcz-user-token instead."
                 .to_string(),
         );
     }
@@ -359,7 +359,7 @@ mod tests {
         let token = "wc_agent_do_not_echo_0123456789";
         let error = validate_user_api_token(token).unwrap_err();
         assert!(error.contains("Runner transport token"));
-        assert!(error.contains("webcodex-user-token"));
+        assert!(error.contains("zxcz-user-token"));
         assert!(!error.contains(token));
     }
 
@@ -379,7 +379,7 @@ mod tests {
             .set("ZXCZ_PAT", "process-pat");
         let temp = tempfile::tempdir().unwrap();
         let token_file = temp.path().join("user-token");
-        let env_file = temp.path().join("webcodex.env");
+        let env_file = temp.path().join("zxcz.env");
         std::fs::write(&token_file, "file-token\n").unwrap();
         std::fs::write(&env_file, "ZXCZ_TOKEN=env-token\nZXCZ_PAT=env-pat\n").unwrap();
 
@@ -405,7 +405,7 @@ mod tests {
             .set("ZXCZ_TOKEN", "process-token")
             .set("ZXCZ_PAT", "process-pat");
         let temp = tempfile::tempdir().unwrap();
-        let env_file = temp.path().join("webcodex.env");
+        let env_file = temp.path().join("zxcz.env");
 
         std::fs::write(&env_file, "ZXCZ_TOKEN=env-token\nZXCZ_PAT=env-pat\n").unwrap();
         let selected = resolve_user_api_token(&None, &None, &Some(env_file.clone())).unwrap();
@@ -429,7 +429,7 @@ mod tests {
         let _guard = env_test_guard();
         let _env = EnvGuard::new().remove("ZXCZ_TOKEN").remove("ZXCZ_PAT");
         let temp = tempfile::tempdir().unwrap();
-        let env_file = temp.path().join("webcodex.env");
+        let env_file = temp.path().join("zxcz.env");
         let secret = "wc_agent_pat_alias_must_not_echo_0123456789";
         std::fs::write(&env_file, format!("ZXCZ_PAT={secret}\n")).unwrap();
 

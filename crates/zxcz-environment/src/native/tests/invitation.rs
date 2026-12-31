@@ -84,7 +84,7 @@ async fn matching_target_and_cli_invite_share_authorized_ten_minute_issuance_und
         saved(&store, url, true);
         ensure_private_directory(&store.root().join("server")).unwrap();
         atomic_private_write(
-            &store.root().join("server/webcodex.env"),
+            &store.root().join("server/zxcz.env"),
             b"ZXCZ_TOKEN=wc_boot_invitation_fixture\n",
         )
         .unwrap();
@@ -147,7 +147,7 @@ async fn matching_target_keeps_server_authorization_failure_without_state_change
     saved(&store, url, true);
     ensure_private_directory(&store.root().join("server")).unwrap();
     atomic_private_write(
-        &store.root().join("server/webcodex.env"),
+        &store.root().join("server/zxcz.env"),
         b"ZXCZ_TOKEN=wc_boot_invitation_fixture\n",
     )
     .unwrap();

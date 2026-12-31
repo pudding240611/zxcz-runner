@@ -337,7 +337,7 @@ impl PollingDispatchSupervisor {
         let dispatch_guard = self.dispatches.enter();
         let request_id = dispatch.request_id.clone();
         let handle = std::thread::Builder::new()
-            .name("webcodex-poll-dispatch".to_string())
+            .name("zxcz-poll-dispatch".to_string())
             .spawn(move || {
                 let mut completion =
                     PollingDispatchCompletionOnDrop::new(completion_tx, request_id);
@@ -598,7 +598,7 @@ pub(crate) fn handle_one_poll(
     let dispatch_guard = dispatches.enter();
     let (result_tx, result_rx) = mpsc::sync_channel(1);
     let handle = std::thread::Builder::new()
-        .name("webcodex-poll-dispatch-once".to_string())
+        .name("zxcz-poll-dispatch-once".to_string())
         .spawn(move || {
             let _dispatch_guard = dispatch_guard;
             let _ = result_tx.send(dispatch.run());

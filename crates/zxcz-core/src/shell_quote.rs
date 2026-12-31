@@ -8,7 +8,7 @@
 ///
 /// Embedded single quotes use the standard close-quote, escaped-quote,
 /// reopen-quote sequence. The exact representation is part of existing
-/// WebCodex command-string compatibility.
+/// zxcz-runner command-string compatibility.
 pub fn shell_escape_simple(value: &str) -> String {
     let mut out = String::from("'");
     for character in value.chars() {

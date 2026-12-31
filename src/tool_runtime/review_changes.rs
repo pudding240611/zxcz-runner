@@ -15,7 +15,7 @@ pub(in crate::tool_runtime) fn review_changes_failure(
     reason_code: &'static str,
 ) -> ToolResult {
     tracing::debug!(
-        target: "webcodex::git_review",
+        target: "zxcz_server::git_review",
         operation = "review_changes",
         outcome = "failure",
         project,
@@ -68,7 +68,7 @@ fn trace_review_changes_success(
             .and_then(Value::as_bool)
             .unwrap_or(false);
     tracing::debug!(
-        target: "webcodex::git_review",
+        target: "zxcz_server::git_review",
         operation = "review_changes",
         outcome = "success",
         scope = scope_kind,

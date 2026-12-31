@@ -77,7 +77,7 @@ impl TraceWriter {
         let losses = Arc::new(PendingTraceLosses::default());
         let worker_losses = Arc::clone(&losses);
         thread::Builder::new()
-            .name("webcodex-tool-trace-writer".to_string())
+            .name("zxcz-tool-trace-writer".to_string())
             .spawn(move || trace_writer_loop(receiver, worker_losses))?;
         Ok(Self { sender, losses })
     }

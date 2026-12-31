@@ -67,7 +67,7 @@ pub fn usage() -> &'static str {
       zxcz runner-tokens register-hash --server-url URL --username USER --client-id ID --hash HASH --prefix PREFIX [--credential CRED] [--name NAME] [--scope SCOPE...]\n\
       zxcz runner-tokens list --server-url URL [--token TOKEN|--token-file PATH] --username USER\n\
       zxcz runner-tokens revoke --server-url URL [--token TOKEN|--token-file PATH] --username USER --token-id ID\n\n\
-    Token fallback: ZXCZ_TOKEN (legacy: WEBCODEX_TOKEN)\n\
+    Token fallback: ZXCZ_TOKEN\n\
     Proxy: standard HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY environment by default;\n\
            --proxy http://HOST:PORT overrides it, --no-system-proxy forces direct.\n\
     Output: JSON\n"
@@ -561,7 +561,7 @@ fn resolve_token(opts: &AdminOptions, env_key: &str) -> Result<String, String> {
         return Ok(token);
     }
     let fallback_keys: &[&str] = if env_key == "ZXCZ_TOKEN" {
-        &["ZXCZ_TOKEN", "WEBCODEX_TOKEN"]
+        &["ZXCZ_TOKEN", crate::legacy_compat::LEGACY_ENV_TOKEN]
     } else {
         &[env_key]
     };

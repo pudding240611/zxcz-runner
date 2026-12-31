@@ -4,7 +4,7 @@ use std::time::Duration;
 
 pub fn http_client() -> UpdateResult<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent("WebCodex-Desktop-Unified-Updater")
+        .user_agent("zxcz-Desktop-Unified-Updater")
         .connect_timeout(Duration::from_secs(5))
         .read_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(30 * 60))
@@ -109,10 +109,25 @@ pub struct ReleaseArtifacts {
     pub source_bytes: Vec<u8>,
 }
 
+#[cfg(test)]
 fn verify_checksums(
     bytes: &[u8],
     manifest: &UnifiedInstallerManifest,
     raw: &[u8],
+) -> UpdateResult<()> {
+    verify_checksums_for_brand(
+        bytes,
+        manifest,
+        raw,
+        super::InstalledPackageBrand::Canonical,
+    )
+}
+
+fn verify_checksums_for_brand(
+    bytes: &[u8],
+    manifest: &UnifiedInstallerManifest,
+    raw: &[u8],
+    brand: super::InstalledPackageBrand,
 ) -> UpdateResult<()> {
     let text = std::str::from_utf8(bytes).map_err(|_| UpdateError::ManifestInvalid)?;
     let mut sums = BTreeMap::new();
@@ -137,20 +152,21 @@ fn verify_checksums(
     if sums.len() > 32 || sums.get(name).copied() != Some(sha256(raw).as_str()) {
         return Err(UpdateError::ChecksumMismatch);
     }
+    let prefix = super::brand_asset_prefix(brand);
     for platform in RuntimePlatform::ALL {
         let runtime = manifest
             .artifacts
             .get(&platform)
             .ok_or(UpdateError::ManifestInvalid)?;
         let runtime_name = format!(
-            "webcodex-v{}-{}.tar.gz",
+            "{prefix}-v{}-{}.tar.gz",
             manifest.version,
             platform.as_str()
         );
         if sums.get(runtime_name.as_str()).copied() != Some(runtime.sha256.as_str()) {
             return Err(UpdateError::ChecksumMismatch);
         }
-        let source_name = platform.source_filename(&manifest.version);
+        let source_name = platform.source_filename_for_brand(&manifest.version, brand);
         let source_digest = InstallerTarget::ALL
             .iter()
             .find(|target| target.platform == platform)
@@ -167,7 +183,7 @@ fn verify_checksums(
             .filter(|_| manifest.catalog_version == 2),
     ) {
         let entry = manifest.entry(target)?;
-        let source = target.source_filename(&manifest.version);
+        let source = target.source_filename_for_brand(&manifest.version, brand);
         if sums.get(source.as_str()).copied() != Some(entry.source_manifest_sha256.as_str())
             || sums.get(entry.filename.as_str()).copied() != Some(entry.sha256.as_str())
         {
@@ -177,19 +193,34 @@ fn verify_checksums(
     Ok(())
 }
 
+#[cfg(test)]
 fn verify_compatibility_view(
     manifest: &UnifiedInstallerManifest,
     legacy: &[u8],
     sums: &[u8],
 ) -> UpdateResult<()> {
-    let view = UnifiedInstallerManifest::parse(legacy, &manifest.version)?;
+    verify_compatibility_view_for_brand(
+        manifest,
+        legacy,
+        sums,
+        super::InstalledPackageBrand::Canonical,
+    )
+}
+
+fn verify_compatibility_view_for_brand(
+    manifest: &UnifiedInstallerManifest,
+    legacy: &[u8],
+    sums: &[u8],
+    brand: super::InstalledPackageBrand,
+) -> UpdateResult<()> {
+    let view = UnifiedInstallerManifest::parse_for_brand(legacy, &manifest.version, brand)?;
     if serde_json::to_value(&view).map_err(|_| UpdateError::ManifestInvalid)?
         != serde_json::to_value(manifest.full_compatibility())
             .map_err(|_| UpdateError::ManifestInvalid)?
     {
         return Err(UpdateError::ManifestInvalid);
     }
-    verify_checksums(sums, &view, legacy)
+    verify_checksums_for_brand(sums, &view, legacy, brand)
 }
 
 /// Always re-establish fixed publisher/tag authority before trusting cached
@@ -198,16 +229,33 @@ pub async fn fetch_release(
     version: &str,
     target: InstallerTarget,
 ) -> UpdateResult<Option<ReleaseArtifacts>> {
+    fetch_release_for_brand(version, target, super::InstalledPackageBrand::Canonical).await
+}
+
+pub async fn fetch_release_for_brand(
+    version: &str,
+    target: InstallerTarget,
+    brand: super::InstalledPackageBrand,
+) -> UpdateResult<Option<ReleaseArtifacts>> {
     let platform = target.platform;
     if !stable_version(version) {
         return Err(UpdateError::ManifestInvalid);
     }
     let client = http_client()?;
-    let release_url =
-        format!("https://api.github.com/repos/{OFFICIAL_REPOSITORY}/releases/tags/v{version}");
-    let release = metadata(&client, &release_url, MAX_MANIFEST_BYTES)
-        .await?
-        .ok_or(UpdateError::NetworkUnavailable)?;
+    let mut repo = OFFICIAL_REPOSITORY;
+    let release_url = format!("https://api.github.com/repos/{repo}/releases/tags/v{version}");
+    let release = match metadata(&client, &release_url, MAX_MANIFEST_BYTES).await? {
+        Some(bytes) => bytes,
+        None if matches!(brand, super::InstalledPackageBrand::Legacy) => {
+            repo = zxcz_core::legacy_compat::LEGACY_OFFICIAL_REPOSITORY;
+            let legacy_url =
+                format!("https://api.github.com/repos/{repo}/releases/tags/v{version}");
+            metadata(&client, &legacy_url, MAX_MANIFEST_BYTES)
+                .await?
+                .ok_or(UpdateError::NetworkUnavailable)?
+        }
+        None => return Err(UpdateError::NetworkUnavailable),
+    };
     let Some(catalog_version) = release_catalog(&release, version)? else {
         return Ok(None);
     };
@@ -223,33 +271,33 @@ pub async fn fetch_release(
     };
     let manifest_bytes = metadata(
         &client,
-        &release_asset_url(version, catalog_name)?,
+        &super::release_asset_url_for_repo(repo, version, catalog_name)?,
         MAX_MANIFEST_BYTES,
     )
     .await?
     .ok_or(UpdateError::ManifestInvalid)?;
     let manifest = if catalog_version == 2 {
-        UnifiedInstallerManifest::parse_v2(&manifest_bytes, version)?
+        UnifiedInstallerManifest::parse_v2_for_brand(&manifest_bytes, version, brand)?
     } else {
-        UnifiedInstallerManifest::parse(&manifest_bytes, version)?
+        UnifiedInstallerManifest::parse_for_brand(&manifest_bytes, version, brand)?
     };
     let sums = metadata(
         &client,
-        &release_asset_url(version, "SHA256SUMS")?,
+        &super::release_asset_url_for_repo(repo, version, "SHA256SUMS")?,
         16 * 1024,
     )
     .await?
     .ok_or(UpdateError::ManifestInvalid)?;
-    verify_checksums(&sums, &manifest, &manifest_bytes)?;
+    verify_checksums_for_brand(&sums, &manifest, &manifest_bytes, brand)?;
     if catalog_version == 2 {
         let legacy = metadata(
             &client,
-            &release_asset_url(version, "manifest.json")?,
+            &super::release_asset_url_for_repo(repo, version, "manifest.json")?,
             MAX_MANIFEST_BYTES,
         )
         .await?
         .ok_or(UpdateError::ManifestInvalid)?;
-        verify_compatibility_view(&manifest, &legacy, &sums)?;
+        verify_compatibility_view_for_brand(&manifest, &legacy, &sums, brand)?;
     }
     let entry = manifest.entry(target)?;
     let source_bytes = metadata(&client, &entry.source_manifest_url, MAX_SOURCE_BYTES)
@@ -258,8 +306,13 @@ pub async fn fetch_release(
     if sha256(&source_bytes) != entry.source_manifest_sha256 {
         return Err(UpdateError::ChecksumMismatch);
     }
-    let source =
-        verify_source_manifest_for_flavor(&source_bytes, version, platform, target.flavor)?;
+    let source = verify_source_manifest_for_flavor_and_brand(
+        &source_bytes,
+        version,
+        platform,
+        target.flavor,
+        brand,
+    )?;
     Ok(Some(ReleaseArtifacts {
         manifest,
         manifest_bytes,
@@ -283,7 +336,7 @@ mod tests {
                 .and_then(|target| manifest.entry(*target).ok())
                 .unwrap();
             sums.push_str(&format!(
-                "{}  webcodex-v1.2.3-{}.tar.gz\n{}  {}\n",
+                "{}  zxcz-v1.2.3-{}.tar.gz\n{}  {}\n",
                 runtime.sha256,
                 platform.as_str(),
                 source.source_manifest_sha256,
@@ -392,7 +445,7 @@ mod catalog_compatibility_tests {
         sums.insert("manifest.json".into(), sha256(&legacy));
         for platform in RuntimePlatform::ALL {
             sums.insert(
-                format!("webcodex-v1.2.3-{}.tar.gz", platform.as_str()),
+                format!("zxcz-v1.2.3-{}.tar.gz", platform.as_str()),
                 manifest.artifacts[&platform].sha256.clone(),
             );
         }
@@ -408,10 +461,10 @@ mod catalog_compatibility_tests {
             );
         }
         for name in [
-            "webcodex-desktop-v1.2.3-linux-x64.AppImage",
-            "webcodex-desktop-v1.2.3-darwin-arm64.dmg",
-            "webcodex-desktop-v1.2.3-win32-x64.exe",
-            "webcodex-desktop-runtime.json",
+            "zxcz-desktop-v1.2.3-linux-x64.AppImage",
+            "zxcz-desktop-v1.2.3-darwin-arm64.dmg",
+            "zxcz-desktop-v1.2.3-win32-x64.exe",
+            "zxcz-desktop-runtime.json",
         ] {
             sums.insert(name.into(), "f".repeat(64));
         }
@@ -443,6 +496,140 @@ mod catalog_compatibility_tests {
             &manifest,
             &serde_json::to_vec(&changed).unwrap(),
             text.as_bytes()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn legacy_brand_manifest_checksums_and_source_manifest_verify() {
+        let brand = super::super::InstalledPackageBrand::Legacy;
+        let version = "0.5.1";
+        let repo = zxcz_core::legacy_compat::LEGACY_OFFICIAL_REPOSITORY;
+        let prefix = super::super::brand_asset_prefix(brand);
+        let mut artifacts = serde_json::Map::new();
+        let mut installers = serde_json::Map::new();
+        let mut sums = BTreeMap::new();
+
+        for platform in RuntimePlatform::ALL {
+            let runtime_asset = format!("{prefix}-v{version}-{}.tar.gz", platform.as_str());
+            let runtime_sha = "1".repeat(64);
+            sums.insert(runtime_asset.clone(), runtime_sha.clone());
+            artifacts.insert(
+                platform.as_str().into(),
+                serde_json::json!({
+                    "url": super::super::release_asset_url_for_repo(repo, version, &runtime_asset).unwrap(),
+                    "sha256": runtime_sha,
+                }),
+            );
+        }
+        for target in InstallerTarget::ALL {
+            let filename = target.installer_filename_for_brand(version, brand);
+            let source_name = target.source_filename_for_brand(version, brand);
+            let file_sha = "2".repeat(64);
+            let source_sha = "3".repeat(64);
+            sums.insert(filename.clone(), file_sha.clone());
+            sums.insert(source_name.clone(), source_sha.clone());
+            installers.insert(
+                target.as_str(),
+                serde_json::json!({
+                    "platform": target.platform.as_str(),
+                    "format": target.format.extension(),
+                    "filename": filename,
+                    "url": super::super::release_asset_url_for_repo(repo, version, &filename).unwrap(),
+                    "sha256": file_sha,
+                    "source_manifest_url": super::super::release_asset_url_for_repo(repo, version, &source_name).unwrap(),
+                    "source_manifest_sha256": source_sha,
+                }),
+            );
+        }
+        let manifest_json = serde_json::json!({
+            "version": version,
+            "binaries": zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+            "artifacts": artifacts,
+            "installers": installers,
+        });
+        let raw = serde_json::to_vec(&manifest_json).unwrap();
+        sums.insert("manifest.json".into(), sha256(&raw));
+        let manifest = UnifiedInstallerManifest::parse_for_brand(&raw, version, brand)
+            .expect("legacy manifest must parse");
+        let sums_text: String = sums
+            .iter()
+            .map(|(name, hash)| format!("{hash}  {name}\n"))
+            .collect();
+        assert_eq!(
+            verify_checksums_for_brand(sums_text.as_bytes(), &manifest, &raw, brand),
+            Ok(())
+        );
+        // Canonical parser must reject legacy brand manifest.
+        assert!(UnifiedInstallerManifest::parse(&raw, version).is_err());
+
+        // Verify legacy Runtime source-manifest.json with full SHA-256 checks.
+        let source_sha = "a".repeat(40);
+        let mut runtime_artifacts = serde_json::Map::new();
+        for name in zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES {
+            let build_info = serde_json::json!({
+                "schema_version": 1,
+                "binary": name,
+                "version": version,
+                "git_commit": source_sha,
+                "git_dirty": false,
+                "target": RuntimePlatform::LinuxX64.target(),
+                "architecture": RuntimePlatform::LinuxX64.architecture(),
+                "built_at": "1700000000",
+                "desktop_runtime_contract": {
+                    "min_generation": 1,
+                    "max_generation": 1
+                },
+                "environment_data_format": 1,
+                "agent_protocol_generation": 1
+            });
+            let encoded = serde_json::to_vec(&build_info).unwrap();
+            runtime_artifacts.insert(
+                name.into(),
+                serde_json::json!({
+                    "path": format!("artifacts/bin/{name}"),
+                    "sha256": "4".repeat(64),
+                    "build_info_sha256": sha256(&encoded),
+                    "probe": "native-build-job",
+                    "build_info": build_info,
+                }),
+            );
+        }
+        let runtime_source = serde_json::json!({
+            "schema_version": 2,
+            "package_flavor": "runtime",
+            "version": version,
+            "platform": "linux-x64",
+            "target": RuntimePlatform::LinuxX64.target(),
+            "architecture": RuntimePlatform::LinuxX64.architecture(),
+            "source_sha": source_sha,
+            "source_workflow_run_id": 42,
+            "source_workflow_ref": format!("{repo}/.github/workflows/release-build.yml@refs/tags/v{version}"),
+            "desktop_runtime_contract": {
+                "min_generation": 1,
+                "max_generation": 1
+            },
+            "artifacts": runtime_artifacts,
+        });
+        let source_bytes = serde_json::to_vec(&runtime_source).unwrap();
+        let verified = verify_source_manifest_for_flavor_and_brand(
+            &source_bytes,
+            version,
+            RuntimePlatform::LinuxX64,
+            PackageFlavor::Runtime,
+            brand,
+        )
+        .expect("legacy runtime source manifest must verify");
+        assert_eq!(
+            verified.component_sha256(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[0]),
+            Some("4".repeat(64).as_str())
+        );
+        // Canonical verifier must reject legacy source manifest.
+        assert!(verify_source_manifest_for_flavor(
+            &source_bytes,
+            version,
+            RuntimePlatform::LinuxX64,
+            PackageFlavor::Runtime,
         )
         .is_err());
     }

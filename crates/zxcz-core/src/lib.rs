@@ -1,4 +1,4 @@
-//! Side-effect-free shared protocol contracts and helpers for WebCodex.
+//! Side-effect-free shared protocol contracts and helpers for zxcz-runner.
 
 pub mod activity_contract;
 pub mod apply_edits_shared;
@@ -13,6 +13,7 @@ pub mod git_read_native;
 pub mod git_snapshot;
 pub mod job_input;
 pub mod job_observation;
+pub mod legacy_compat;
 pub mod mcp_gateway;
 pub mod model_reference;
 pub mod project_build;

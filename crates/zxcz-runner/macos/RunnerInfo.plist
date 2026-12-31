@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>dev.webcodex.runner</string>
+  <string>dev.zxcz.runner</string>
   <key>CFBundleName</key>
-  <string>WebCodex Runner</string>
+  <string>zxcz-runner</string>
   <key>CFBundleDisplayName</key>
-  <string>WebCodex Runner</string>
+  <string>zxcz-runner</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>WebCodex Runner captures the selected screen or application window only when you ask an AI client to inspect your desktop.</string>
+  <string>zxcz-runner captures the selected screen or application window only when you ask an AI client to inspect your desktop.</string>
   <key>NSAccessibilityUsageDescription</key>
-  <string>WebCodex Runner uses macOS Accessibility only when you authorize an AI client to inspect or control desktop UI.</string>
+  <string>zxcz-runner uses macOS Accessibility only when you authorize an AI client to inspect or control desktop UI.</string>
 </dict>
 </plist>

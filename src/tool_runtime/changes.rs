@@ -11,7 +11,7 @@ use super::ToolResult;
 /// Keep workspace observations under read authority without executing
 /// repository-configured hooks, fsmonitor, or clean/process filters by
 /// running Git against a private minimal frozen gitdir.
-pub(super) const CHANGES_GIT_SAFE_CONFIG_SETUP: &str = r#"changes_frozen_gd=$(mktemp -d "${TMPDIR:-/tmp}/webcodex-freeze-gitdir.XXXXXX")
+pub(super) const CHANGES_GIT_SAFE_CONFIG_SETUP: &str = r#"changes_frozen_gd=$(mktemp -d "${TMPDIR:-/tmp}/zxcz-freeze-gitdir.XXXXXX")
 changes_git_tmp_index=
 changes_git_review_status_tmp=
 changes_git_cleanup() {
@@ -101,7 +101,7 @@ LC_ALL=C; export LC_ALL
 GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
 umask 077
 {safe_config_setup}
-changes_git_tmp_index=$(mktemp "${{TMPDIR:-/tmp}}/webcodex-changes-index.XXXXXX")
+changes_git_tmp_index=$(mktemp "${{TMPDIR:-/tmp}}/zxcz-changes-index.XXXXXX")
 rm -f "$changes_git_tmp_index"
 head=""
 if changes_git rev-parse --verify HEAD >/dev/null 2>&1; then
@@ -118,15 +118,15 @@ tree=$(
   changes_git add -A -- .
   changes_git write-tree
 )
-printf 'WEBCODEX_WORKSPACE_HEAD=%s\nWEBCODEX_WORKSPACE_TREE=%s\n' "$head" "$tree"
+printf 'ZXCZ_WORKSPACE_HEAD=%s\nZXCZ_WORKSPACE_TREE=%s\n' "$head" "$tree"
 {review_status}
 "#,
         safe_config_setup = CHANGES_GIT_SAFE_CONFIG_SETUP,
         review_status = if capture_review_status {
-            r#"changes_git_review_status_tmp=$(mktemp "${TMPDIR:-/tmp}/webcodex-review-status.XXXXXX")
+            r#"changes_git_review_status_tmp=$(mktemp "${TMPDIR:-/tmp}/zxcz-review-status.XXXXXX")
 changes_git --no-optional-locks status --porcelain=v2 --branch --untracked-files=all --ignore-submodules=none >"$changes_git_review_status_tmp"
 status_fingerprint=$(changes_git hash-object --no-filters -- "$changes_git_review_status_tmp")
-printf 'WEBCODEX_WORKSPACE_STATUS=%s\n' "$status_fingerprint""#
+printf 'ZXCZ_WORKSPACE_STATUS=%s\n' "$status_fingerprint""#
         } else {
             ""
         },
@@ -141,7 +141,7 @@ pub(in crate::tool_runtime) fn parse_workspace_freeze(
     let mut tree = None;
     let mut status_fingerprint = None;
     for line in stdout.lines() {
-        if let Some(value) = line.strip_prefix("WEBCODEX_WORKSPACE_HEAD=") {
+        if let Some(value) = line.strip_prefix("ZXCZ_WORKSPACE_HEAD=") {
             if !value.is_empty() {
                 if !valid_git_object_id(value) {
                     return Err(changes_runtime_error(
@@ -151,9 +151,9 @@ pub(in crate::tool_runtime) fn parse_workspace_freeze(
                 }
                 head = Some(value.to_string());
             }
-        } else if let Some(value) = line.strip_prefix("WEBCODEX_WORKSPACE_TREE=") {
+        } else if let Some(value) = line.strip_prefix("ZXCZ_WORKSPACE_TREE=") {
             tree = Some(value.to_string());
-        } else if let Some(value) = line.strip_prefix("WEBCODEX_WORKSPACE_STATUS=") {
+        } else if let Some(value) = line.strip_prefix("ZXCZ_WORKSPACE_STATUS=") {
             if !valid_git_object_id(value) {
                 return Err(changes_runtime_error(
                     "changes_snapshot_failed",

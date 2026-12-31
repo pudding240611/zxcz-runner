@@ -217,7 +217,7 @@ fn user_plans_keep_all_components_on_the_same_manager_without_system_entrypoints
             .any(|value| value == "--computer-session-dir"));
     }
     assert!(!store.root().join("runner.toml").exists());
-    assert!(!store.root().join("webcodex-user-token").exists());
+    assert!(!store.root().join("zxcz-user-token").exists());
 }
 
 #[tokio::test]
@@ -307,7 +307,7 @@ async fn credential_repair_rejects_another_server_user_without_changing_saved_st
         (
             200,
             vec![],
-            json!({"service":"webcodex","authenticated_user":"bob"}),
+            json!({"service":"zxcz","authenticated_user":"bob"}),
         )
     });
     let temp = crate::test_tempdir().unwrap();
@@ -317,7 +317,7 @@ async fn credential_repair_rejects_another_server_user_without_changing_saved_st
     saved.runner_client_id = Some("existing-runner".into());
     saved.configured = true;
     store.save_environment(&saved).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_old").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_old").unwrap();
     atomic_private_write(&store.root().join("runner.toml"), b"existing runner config").unwrap();
 
     let error = NativeEnvironment::new()
@@ -332,7 +332,7 @@ async fn credential_repair_rejects_another_server_user_without_changing_saved_st
     server.join().unwrap();
     assert_eq!(error.code, "user_identity_conflict");
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         "wc_pat_old"
@@ -365,7 +365,7 @@ async fn credential_repair_updates_recovery_before_active_token_without_changing
         (
             200,
             vec![],
-            json!({"service":"webcodex","authenticated_user":"alice"}),
+            json!({"service":"zxcz","authenticated_user":"alice"}),
         )
     });
     let temp = crate::test_tempdir().unwrap();
@@ -375,7 +375,7 @@ async fn credential_repair_updates_recovery_before_active_token_without_changing
     saved.runner_client_id = Some("existing-runner".into());
     saved.configured = true;
     store.save_environment(&saved).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_old").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_old").unwrap();
     atomic_private_write(&store.root().join("runner.toml"), b"existing runner config").unwrap();
     store
         .write_json(
@@ -402,7 +402,7 @@ async fn credential_repair_updates_recovery_before_active_token_without_changing
         .unwrap();
     server.join().unwrap();
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         "wc_pat_new"
@@ -431,7 +431,7 @@ async fn credential_repair_rejects_changed_environment_and_missing_frozen_user_b
     let mut saved = record("http://127.0.0.1:1".into(), None, EnvironmentMode::Join);
     saved.configured = true;
     store.save_environment(&saved).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_old").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_old").unwrap();
     let native = NativeEnvironment::new().unwrap();
     assert_eq!(
         native
@@ -458,7 +458,7 @@ async fn credential_repair_rejects_changed_environment_and_missing_frozen_user_b
         "server_identity_contract"
     );
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         "wc_pat_old"
@@ -467,14 +467,14 @@ async fn credential_repair_rejects_changed_environment_and_missing_frozen_user_b
 
 #[tokio::test]
 async fn credential_repair_requires_server_to_attest_user_identity() {
-    let (url, _, server) = fixture(1, |_| (200, vec![], json!({"service":"webcodex"})));
+    let (url, _, server) = fixture(1, |_| (200, vec![], json!({"service":"zxcz"})));
     let temp = crate::test_tempdir().unwrap();
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
     let mut saved = record(url, None, EnvironmentMode::Join);
     saved.username = Some("alice".into());
     saved.configured = true;
     store.save_environment(&saved).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_old").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_old").unwrap();
 
     let error = NativeEnvironment::new()
         .unwrap()
@@ -488,7 +488,7 @@ async fn credential_repair_requires_server_to_attest_user_identity() {
     server.join().unwrap();
     assert_eq!(error.code, "server_identity_contract");
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         "wc_pat_old"
@@ -501,7 +501,7 @@ async fn viewer_credential_repair_replaces_only_user_token_without_enrollment() 
         (
             200,
             vec![],
-            json!({"service":"webcodex","authenticated_user":"alice"}),
+            json!({"service":"zxcz","authenticated_user":"alice"}),
         )
     });
     let temp = crate::test_tempdir().unwrap();
@@ -510,7 +510,7 @@ async fn viewer_credential_repair_replaces_only_user_token_without_enrollment() 
     saved.username = Some("alice".into());
     saved.configured = true;
     store.save_environment(&saved).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_expired").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_expired").unwrap();
 
     NativeEnvironment::new()
         .unwrap()
@@ -523,7 +523,7 @@ async fn viewer_credential_repair_replaces_only_user_token_without_enrollment() 
         .unwrap();
     server.join().unwrap();
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         "wc_pat_valid"
@@ -572,7 +572,7 @@ async fn local_fleet_observation_omits_sessions_without_changing_authentication(
             200,
             vec![],
             json!({
-                "service": "webcodex", "authenticated_user": "alice",
+                "service": "zxcz", "authenticated_user": "alice",
                 "projects_available": true, "projects_truncated": true,
                 "runners": [{"client_id":"r","connected":true}],
                 "projects": [{"id":"p","client_id":"r","connected":true}]
@@ -581,7 +581,7 @@ async fn local_fleet_observation_omits_sessions_without_changing_authentication(
     });
     let temp = crate::test_tempdir().unwrap();
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
-    let token = store.root().join("webcodex-user-token");
+    let token = store.root().join("zxcz-user-token");
     atomic_private_write(&token, b"fixture-user").unwrap();
     let local = record(
         url.clone(),
@@ -629,15 +629,11 @@ async fn local_fleet_observation_omits_sessions_without_changing_authentication(
 #[tokio::test]
 async fn viewer_configure_uses_only_read_only_overview_and_keeps_runner_identity_absent() {
     let (url, requests, server) = fixture(4, |request| match request.path.as_str() {
-        "/runtime" => (
-            200,
-            vec![("x-webcodex-console-assets", "embedded")],
-            json!({}),
-        ),
+        "/runtime" => (200, vec![("x-zxcz-console-assets", "embedded")], json!({})),
         "/api/runtime-console/overview" => (
             200,
             vec![],
-            json!({"authenticated_user":"alice","service":"webcodex","version":"fixture", "projects_available":true, "projects_truncated":false,
+            json!({"authenticated_user":"alice","service":"zxcz","version":"fixture", "projects_available":true, "projects_truncated":false,
                 "runners":[{"client_id":"B","connected":true,"status":"online","computer_session_availability":true}, {"client_id":"C","connected":true,"status":"stale","computer_session_availability":true}],
                 "projects":[{"id":"agent:B:repo","client_id":"B","connected":true,"path":"/remote/only/repository"}, {"id":"agent:C:other","client_id":"C","connected":false,"path":"C:\\projects\\other"}],
                 "unexpected_secret":"must-not-project"}),
@@ -704,13 +700,9 @@ async fn viewer_configure_uses_only_read_only_overview_and_keeps_runner_identity
 #[tokio::test]
 async fn older_server_viewer_works_but_runner_transition_requires_user_identity() {
     let (url, requests, server) = fixture(5, |request| match request.path.as_str() {
-        "/runtime" => (
-            200,
-            vec![("x-webcodex-console-assets", "embedded")],
-            json!({}),
-        ),
+        "/runtime" => (200, vec![("x-zxcz-console-assets", "embedded")], json!({})),
         "/api/runtime-console/overview" => {
-            (200, vec![], json!({"service":"webcodex","version":"older"}))
+            (200, vec![], json!({"service":"zxcz","version":"older"}))
         }
         other => panic!("unexpected old-server viewer route: {other}"),
     });
@@ -771,7 +763,7 @@ async fn doctor_reports_viewer_auth_and_protocol_without_requiring_local_runner(
         (
             200,
             vec![],
-            json!({"service":"webcodex","version":"fixture","authenticated_user":"alice"}),
+            json!({"service":"zxcz","version":"fixture","authenticated_user":"alice"}),
         )
     });
     let temp = crate::test_tempdir().unwrap();
@@ -779,7 +771,7 @@ async fn doctor_reports_viewer_auth_and_protocol_without_requiring_local_runner(
     let mut environment = record(url, None, EnvironmentMode::Join);
     environment.configured = true;
     store.save_environment(&environment).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_viewer").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_viewer").unwrap();
     let report = NativeEnvironment::new()
         .unwrap()
         .doctor(&store)
@@ -809,7 +801,7 @@ async fn doctor_reports_viewer_auth_and_protocol_without_requiring_local_runner(
 #[test]
 fn service_diagnostic_reports_manager_state_without_runtime_output() {
     let status = service::ServiceStatus {
-        id: "webcodex-runner-fixture".into(),
+        id: "zxcz-runner-fixture".into(),
         ownership: Ownership::Owned,
         installed: true,
         enabled: Some(true),
@@ -857,8 +849,8 @@ async fn loopback_server_reachability_uses_the_direct_client() {
         assert_eq!(request.path, "/runtime");
         (
             200,
-            vec![("x-webcodex-console-assets", "embedded")],
-            json!({"service":"webcodex"}),
+            vec![("x-zxcz-console-assets", "embedded")],
+            json!({"service":"zxcz"}),
         )
     });
     let environment = record(url, None, EnvironmentMode::Join);
@@ -897,15 +889,11 @@ async fn uncertain_user_auth_does_not_reregister_saved_credential() {
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
     ensure_private_directory(&store.root().join("server")).unwrap();
     atomic_private_write(
-        &store.root().join("server/webcodex.env"),
+        &store.root().join("server/zxcz.env"),
         b"ZXCZ_TOKEN=wc_boot_fixture\n",
     )
     .unwrap();
-    atomic_private_write(
-        &store.root().join("webcodex-user-token"),
-        b"wc_pat_existing",
-    )
-    .unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_existing").unwrap();
     let mut environment = record(
         url,
         None,
@@ -921,7 +909,7 @@ async fn uncertain_user_auth_does_not_reregister_saved_credential() {
     server.join().unwrap();
     assert_eq!(error.code, "server_request_failed");
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         "wc_pat_existing"
@@ -946,7 +934,7 @@ async fn first_user_creation_registers_only_hash_after_auth_rejection() {
         "/api/runtime-console/overview" => (
             200,
             vec![],
-            json!({"authenticated_user":"fixture","service":"webcodex"}),
+            json!({"authenticated_user":"fixture","service":"zxcz"}),
         ),
         "/api/tokens/register_hash" => (
             200,
@@ -959,12 +947,12 @@ async fn first_user_creation_registers_only_hash_after_auth_rejection() {
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
     ensure_private_directory(&store.root().join("server")).unwrap();
     atomic_private_write(
-        &store.root().join("server/webcodex.env"),
+        &store.root().join("server/zxcz.env"),
         b"ZXCZ_TOKEN=wc_boot_fixture\n",
     )
     .unwrap();
     atomic_private_write(
-        &store.root().join("webcodex-user-token"),
+        &store.root().join("zxcz-user-token"),
         b"wc_pat_invalid_fixture",
     )
     .unwrap();
@@ -1021,7 +1009,7 @@ async fn pairing_conflict_preserves_viewer_identity_and_saves_recovery_credentia
     });
     let temp = crate::test_tempdir().unwrap();
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_alice").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_alice").unwrap();
     let mut environment = record(url, Some(temp.path().to_path_buf()), EnvironmentMode::Join);
     environment.username = Some("alice".into());
     environment.runner_client_id = Some("alice-client".into());
@@ -1043,7 +1031,7 @@ async fn pairing_conflict_preserves_viewer_identity_and_saves_recovery_credentia
     assert_eq!(error.code, "pairing_user_conflict");
     assert_eq!(environment.username.as_deref(), Some("alice"));
     assert_eq!(
-        read_secret(&store.root().join("webcodex-user-token"))
+        read_secret(&store.root().join("zxcz-user-token"))
             .unwrap()
             .expose(),
         "wc_pat_alice"
@@ -1113,17 +1101,13 @@ async fn confirmed_live_project_removal_accepts_a_registration_outside_setup_his
         "/api/runtime-console/overview" => (
             200,
             vec![],
-            json!({"authenticated_user":"alice","service":"webcodex"}),
+            json!({"authenticated_user":"alice","service":"zxcz"}),
         ),
         "/api/runtime-console/runner" => (200, vec![], json!({"connected":true,"projects":[]})),
         other => panic!("unexpected removal route: {other}"),
     });
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
-    atomic_private_write(
-        &store.root().join("webcodex-user-token"),
-        b"test-credential",
-    )
-    .unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"test-credential").unwrap();
     let mut environment = record(url, None, EnvironmentMode::Join);
     environment.username = Some("alice".into());
     environment.runner_client_id = Some("alice-client".into());
@@ -1154,7 +1138,7 @@ async fn uncertain_project_removal_is_not_dispatched_again() {
         "/api/runtime-console/overview" => (
             200,
             vec![],
-            json!({"authenticated_user":"alice","service":"webcodex"}),
+            json!({"authenticated_user":"alice","service":"zxcz"}),
         ),
         "/api/runtime-console/runner" => (
             200,
@@ -1165,7 +1149,7 @@ async fn uncertain_project_removal_is_not_dispatched_again() {
     });
     let temp = crate::test_tempdir().unwrap();
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_alice").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_alice").unwrap();
     let mut environment = record(url, Some(temp.path().to_path_buf()), EnvironmentMode::Join);
     environment.username = Some("alice".into());
     environment.runner_client_id = Some("alice-client".into());
@@ -1233,7 +1217,7 @@ async fn uncertain_project_addition_is_not_dispatched_again() {
     });
     let temp = crate::test_tempdir().unwrap();
     let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_alice").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_alice").unwrap();
     let mut environment = record(
         url.clone(),
         Some(temp.path().to_path_buf()),

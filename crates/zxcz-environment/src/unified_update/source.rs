@@ -94,12 +94,39 @@ pub fn verify_source_manifest_for_flavor(
     platform: RuntimePlatform,
     flavor: PackageFlavor,
 ) -> UpdateResult<UpdateSource> {
+    verify_source_manifest_for_flavor_and_brand(
+        bytes,
+        version,
+        platform,
+        flavor,
+        super::InstalledPackageBrand::Canonical,
+    )
+}
+
+pub fn verify_source_manifest_for_flavor_and_brand(
+    bytes: &[u8],
+    version: &str,
+    platform: RuntimePlatform,
+    flavor: PackageFlavor,
+    brand: super::InstalledPackageBrand,
+) -> UpdateResult<UpdateSource> {
     let bad = UpdateError::SourceManifestInvalid;
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err(bad);
     }
     let raw = strict_json(bytes).map_err(|_| bad)?;
     let source: Source = serde_json::from_value(raw.clone()).map_err(|_| bad)?;
+    let workflow_ref_ok = source.source_workflow_ref
+        == format!(
+            "{OFFICIAL_REPOSITORY}/.github/workflows/release-build.yml@refs/tags/v{version}"
+        )
+        || (matches!(brand, super::InstalledPackageBrand::Legacy)
+            && source.source_workflow_ref
+                == format!(
+                    "{}/.github/workflows/release-build.yml@refs/tags/v{version}",
+                    zxcz_core::legacy_compat::LEGACY_OFFICIAL_REPOSITORY
+                ));
+    let components = flavor.components_for_brand(brand);
     if (flavor.is_full() && raw.get("package_flavor").is_some())
         || source.schema_version != flavor.source_schema()
         || source.package_flavor != flavor
@@ -115,18 +142,23 @@ pub fn verify_source_manifest_for_flavor(
         || source.architecture != platform.architecture()
         || !lowercase_hex(&source.source_sha, 40)
         || source.source_workflow_run_id == 0
-        || source.source_workflow_ref
-            != format!(
-                "{OFFICIAL_REPOSITORY}/.github/workflows/release-build.yml@refs/tags/v{version}"
-            )
+        || !workflow_ref_ok
         || !source.desktop_runtime_contract.is_valid()
-        || source.artifacts.len() != flavor.components().len()
+        || source.artifacts.len() != components.len()
     {
         return Err(bad);
     }
+    let (server_name, runner_name, desktop_name) = match brand {
+        super::InstalledPackageBrand::Canonical => ("zxcz-server", "zxcz-runner", "zxcz-desktop"),
+        super::InstalledPackageBrand::Legacy => (
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[1],
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2],
+            zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+        ),
+    };
     let mut data_format = None;
     let mut runner_generation = None;
-    for &name in flavor.components() {
+    for &name in components {
         let component = source.artifacts.get(name).ok_or(bad)?;
         let info = &component.build_info;
         info.validate(name).map_err(|_| bad)?;
@@ -157,7 +189,7 @@ pub fn verify_source_manifest_for_flavor(
             return Err(bad);
         }
         data_format = info.environment_data_format;
-        if name == "webcodex-server" || name == "webcodex-runner" {
+        if name == server_name || name == runner_name {
             if info.agent_protocol_generation.is_none_or(|v| v == 0)
                 || runner_generation.is_some_and(|v| Some(v) != info.agent_protocol_generation)
             {
@@ -186,7 +218,7 @@ pub fn verify_source_manifest_for_flavor(
     {
         return Err(bad);
     }
-    let desktop = &source.artifacts["webcodex-desktop"];
+    let desktop = source.artifacts.get(desktop_name).ok_or(bad)?;
     match platform {
         RuntimePlatform::DarwinX64 | RuntimePlatform::DarwinArm64 => {
             if !payload.path.ends_with(".app")
@@ -207,8 +239,14 @@ pub fn verify_source_manifest_for_flavor(
             }
         }
         RuntimePlatform::Win32X64 | RuntimePlatform::Win32Arm64 => {
+            let expected_exe = match brand {
+                super::InstalledPackageBrand::Canonical => "zxcz.exe",
+                super::InstalledPackageBrand::Legacy => {
+                    zxcz_core::legacy_compat::LEGACY_WINDOWS_DESKTOP_EXE
+                }
+            };
             if desktop.path != payload.path
-                || payload.executable != "WebCodex.exe"
+                || payload.executable != expected_exe
                 || payload.sha256 != desktop.sha256
             {
                 return Err(bad);
@@ -227,12 +265,18 @@ pub fn verify_source_manifest_for_flavor(
                     return Err(bad);
                 }
             }
-            for (path, name) in [
-                ("WebCodex.exe", "webcodex-desktop"),
-                ("webcodex-runtime/webcodex.exe", "webcodex"),
-                ("webcodex-runtime/webcodex-server.exe", "webcodex-server"),
-                ("webcodex-runtime/webcodex-runner.exe", "webcodex-runner"),
-            ] {
+            let expected_files = match brand {
+                super::InstalledPackageBrand::Canonical => [
+                    ("zxcz.exe", "zxcz-desktop"),
+                    ("zxcz-runtime/zxcz.exe", "zxcz"),
+                    ("zxcz-runtime/zxcz-server.exe", "zxcz-server"),
+                    ("zxcz-runtime/zxcz-runner.exe", "zxcz-runner"),
+                ],
+                super::InstalledPackageBrand::Legacy => {
+                    zxcz_core::legacy_compat::LEGACY_WINDOWS_MANAGED_FILES
+                }
+            };
+            for (path, name) in expected_files {
                 if declared.get(path).copied()
                     != source.artifacts.get(name).map(|item| item.sha256.as_str())
                 {

@@ -1,4 +1,4 @@
-//! Scope definitions and validation for the WebCodex auth system.
+//! Scope definitions and validation for the zxcz-server auth system.
 //!
 //! Scopes are string-based permissions carried by authenticated principals.
 //! Bootstrap auth is treated as holding every scope; managed tokens, delegated

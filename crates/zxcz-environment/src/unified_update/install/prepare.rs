@@ -13,9 +13,9 @@ const MAX_RPM_INVENTORY_BYTES: u64 = 4 * 1024 * 1024;
 #[cfg(target_os = "linux")]
 fn rpm_candidate_root(flavor: crate::unified_update::PackageFlavor) -> &'static str {
     if flavor.is_full() {
-        "/usr/share/webcodex/upgrade-candidate"
+        "/usr/share/zxcz/upgrade-candidate"
     } else {
-        "/usr/share/webcodex-runtime/upgrade-candidate"
+        "/usr/share/zxcz-runtime/upgrade-candidate"
     }
 }
 
@@ -420,7 +420,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn rpm_inventory_is_bounded_relative_and_link_free() {
-        let valid = b"/usr/share/webcodex/upgrade-candidate\tdrwxr-xr-x\t\n/usr/share/webcodex/upgrade-candidate/source-manifest.json\t-rw-r--r--\t\n/usr/share/webcodex/upgrade-candidate/SHA256SUMS\t-rw-r--r--\t\n/usr/lib/webcodex/webcodex-desktop\t-rwxr-xr-x\t\n";
+        let valid = b"/usr/share/zxcz/upgrade-candidate\tdrwxr-xr-x\t\n/usr/share/zxcz/upgrade-candidate/source-manifest.json\t-rw-r--r--\t\n/usr/share/zxcz/upgrade-candidate/SHA256SUMS\t-rw-r--r--\t\n/usr/lib/zxcz/zxcz-desktop\t-rwxr-xr-x\t\n";
         let patterns = rpm_candidate_patterns_from_inventory(
             valid,
             crate::unified_update::PackageFlavor::Full,
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(patterns.len(), 3);
         let runtime = String::from_utf8(valid.to_vec())
             .unwrap()
-            .replace("/usr/share/webcodex/", "/usr/share/webcodex-runtime/");
+            .replace("/usr/share/zxcz/", "/usr/share/zxcz-runtime/");
         let runtime_patterns = rpm_candidate_patterns_from_inventory(
             runtime.as_bytes(),
             crate::unified_update::PackageFlavor::Runtime,
@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(runtime_patterns.len(), 3);
         assert!(runtime_patterns.iter().all(|p| p
             .to_string_lossy()
-            .starts_with("./usr/share/webcodex-runtime/upgrade-candidate")));
+            .starts_with("./usr/share/zxcz-runtime/upgrade-candidate")));
         assert!(rpm_candidate_patterns_from_inventory(
             valid,
             crate::unified_update::PackageFlavor::Runtime
@@ -450,9 +450,9 @@ mod tests {
         )
         .is_err());
         for invalid in [
-            b"/usr/share/webcodex/upgrade-candidate\tdrwxr-xr-x\t\n/usr/share/webcodex/upgrade-candidate/source-manifest.json\tlrwxrwxrwx\t/etc/passwd\n/usr/share/webcodex/upgrade-candidate/SHA256SUMS\t-rw-r--r--\t\n".as_slice(),
-            b"/usr/share/webcodex/upgrade-candidate\tdrwxr-xr-x\t\n/usr/share/webcodex/upgrade-candidate/../escape\t-rw-r--r--\t\n/usr/share/webcodex/upgrade-candidate/source-manifest.json\t-rw-r--r--\t\n/usr/share/webcodex/upgrade-candidate/SHA256SUMS\t-rw-r--r--\t\n".as_slice(),
-            b"/usr/share/webcodex/upgrade-candidate/source-manifest.json\t-rw-r--r--\t\n".as_slice(),
+            b"/usr/share/zxcz/upgrade-candidate\tdrwxr-xr-x\t\n/usr/share/zxcz/upgrade-candidate/source-manifest.json\tlrwxrwxrwx\t/etc/passwd\n/usr/share/zxcz/upgrade-candidate/SHA256SUMS\t-rw-r--r--\t\n".as_slice(),
+            b"/usr/share/zxcz/upgrade-candidate\tdrwxr-xr-x\t\n/usr/share/zxcz/upgrade-candidate/../escape\t-rw-r--r--\t\n/usr/share/zxcz/upgrade-candidate/source-manifest.json\t-rw-r--r--\t\n/usr/share/zxcz/upgrade-candidate/SHA256SUMS\t-rw-r--r--\t\n".as_slice(),
+            b"/usr/share/zxcz/upgrade-candidate/source-manifest.json\t-rw-r--r--\t\n".as_slice(),
         ] {
             assert!(rpm_candidate_patterns_from_inventory(invalid, crate::unified_update::PackageFlavor::Full).is_err());
         }

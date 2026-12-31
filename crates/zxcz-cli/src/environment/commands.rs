@@ -108,7 +108,7 @@ impl InventoryCommand {
             None => default_environment_dir().map_err(|e| e.to_string())?,
         };
         let mut inventory = inspect_environment_paths(&root, None);
-        let mut build = zxcz_build_info::machine_build_info("webcodex");
+        let mut build = zxcz_build_info::machine_build_info("zxcz");
         build.version = env!("CARGO_PKG_VERSION").into();
         inventory.builds.push(BuildObservation {
             source: BuildSource::EntryPoint,
@@ -124,7 +124,7 @@ impl InventoryCommand {
                 .map_err(|_| "Could not serialize path inventory".into());
         }
         let mut lines = vec![
-            "WebCodex locations (configured metadata; running-effective locations are unconfirmed)"
+            "zxcz locations (configured metadata; running-effective locations are unconfirmed)"
                 .to_string(),
         ];
         for entry in inventory.roots.iter().chain(&inventory.entries) {

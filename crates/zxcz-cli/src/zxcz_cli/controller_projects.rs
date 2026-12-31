@@ -49,7 +49,7 @@ fn default_token_file_in_bases(
     Ok(config_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("webcodex-user-token"))
+        .join("zxcz-user-token"))
 }
 
 fn select_default_token(

@@ -53,7 +53,7 @@ pub(crate) fn render_runner_systemd_unit(
         );
     }
     unit.push_str("[Unit]\n");
-    unit.push_str("Description=WebCodex Runner\n");
+    unit.push_str("Description=zxcz-runner\n");
     if opts.scope == ServiceScope::System {
         unit.push_str("After=network-online.target\n");
         unit.push_str("Wants=network-online.target\n");
@@ -361,7 +361,7 @@ fn render_runner_readiness_summary(
     if client_online == Some(true) {
         match (loaded_project_count, configured_project_count) {
             (Some(loaded), Some(configured)) if loaded == configured && loaded > 0 => {
-                out.push_str("\nWebCodex is ready to use registered projects.\n");
+                out.push_str("\nzxcz is ready to use registered projects.\n");
             }
             (Some(0), Some(0)) => {
                 out.push_str("\nRunner connected, but no project has been added.\n");
@@ -620,13 +620,13 @@ mod tests {
 
     #[test]
     fn human_readiness_requires_registered_project_and_observed_connection() {
-        let config = Path::new("/tmp/webcodex/runner.toml");
+        let config = Path::new("/tmp/zxcz/runner.toml");
 
         let ready = render_runner_readiness_summary(Some(true), Some(1), Some(1), config);
         assert!(ready.contains("Runner: connected"), "{ready}");
         assert!(ready.contains("Projects: 1"), "{ready}");
         assert!(
-            ready.contains("WebCodex is ready to use registered projects."),
+            ready.contains("zxcz is ready to use registered projects."),
             "{ready}"
         );
 
@@ -636,9 +636,7 @@ mod tests {
             "{zero}"
         );
         assert!(
-            zero.contains(
-                "zxcz project register --config /tmp/webcodex/runner.toml /path/to/project"
-            ),
+            zero.contains("zxcz project register --config /tmp/zxcz/runner.toml /path/to/project"),
             "{zero}"
         );
         assert!(!zero.contains("ready to use"), "{zero}");
@@ -769,10 +767,10 @@ mod tests {
     fn service_unit_name_tracks_the_selected_profile_unit() {
         assert_eq!(
             service_unit_name(
-                Path::new("/etc/systemd/system/webcodex-runner-workstation.service"),
+                Path::new("/etc/systemd/system/zxcz-runner-workstation.service"),
                 RUNNER_SERVICE_UNIT,
             ),
-            "webcodex-runner-workstation.service"
+            "zxcz-runner-workstation.service"
         );
         assert_eq!(
             service_unit_name(

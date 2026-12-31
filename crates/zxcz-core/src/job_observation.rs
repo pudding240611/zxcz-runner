@@ -130,7 +130,7 @@ pub struct JobObservationToken {
 
 fn observation_binding(job_id: &str, epoch: &str) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"webcodex/job-observation-binding/v3\0");
+    hash.update(b"zxcz/job-observation-binding/v3\0");
     hash.update((epoch.len() as u64).to_be_bytes());
     hash.update(epoch.as_bytes());
     hash.update(job_id.as_bytes());

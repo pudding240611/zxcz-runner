@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 mod commands;
 mod http;
+mod legacy_compat;
 mod output;
 #[cfg(test)]
 mod tests;

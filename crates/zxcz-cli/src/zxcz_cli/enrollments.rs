@@ -3,12 +3,12 @@
 //! A device logs into a server once, storing its local descriptor and tokens:
 //!
 //! ```text
-//! ~/.config/webcodex/
+//! ~/.config/zxcz/
 //!   https_api.example.com/
 //!     alice/
 //!       server.toml               canonical server_url, username, device, time
 //!       runner.toml               the Runner token lives here, inline
-//!       webcodex-user-token
+//!       zxcz-user-token
 //!       project-registry/
 //! ```
 //!
@@ -27,7 +27,7 @@ pub(crate) fn default_base_dir() -> Result<PathBuf, String> {
     paths::default_client_config_base_dir()
 }
 
-/// A server URL reduced to the exact identity WebCodex uses for it.
+/// A server URL reduced to the exact identity zxcz uses for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CanonicalServerUrl {
     /// Canonical text form used for identity comparisons.
@@ -127,7 +127,7 @@ impl EnrollmentPaths {
             descriptor: dir.join("server.toml"),
             runner_config: dir.join(zxcz_runner_config::paths::RUNNER_CONFIG_FILE),
             project_registry_dir: dir.join(zxcz_runner_config::paths::PROJECT_REGISTRY_DIR_NAME),
-            user_token: dir.join("webcodex-user-token"),
+            user_token: dir.join("zxcz-user-token"),
             dir,
         }
     }

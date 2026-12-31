@@ -307,7 +307,7 @@ async fn http_runtime_status_correct_bearer_returns_summary() {
     let body: Value = resp.take_json().await.unwrap();
     assert_eq!(body["success"], true);
     let out = &body["output"];
-    assert_eq!(out["service"], "webcodex");
+    assert_eq!(out["service"], "zxcz");
     assert_eq!(out["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(out["projects"]["mode"], "runner_registered");
     assert!(out["projects"].get("configured").is_none());

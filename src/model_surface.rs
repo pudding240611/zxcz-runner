@@ -1,6 +1,6 @@
 //! Canonical model-facing routing for Adaptive Runtime.
 //!
-//! WebCodex has one model-facing runtime contract. Canonical ToolDefinitions
+//! zxcz-server has one model-facing runtime contract. Canonical ToolDefinitions
 //! decide which model-visible tools are directly exposed; every other
 //! model-visible runtime tool is reached through `call_runtime_tool`. Hidden
 //! protocol extensions are reachable only after the adapter independently
@@ -32,7 +32,7 @@ pub(crate) fn tool_requires_individual_host_review(tool_name: &str) -> bool {
 pub(crate) fn tool_requires_direct_app_presentation(tool_name: &str) -> bool {
     // The read-only workbench deliberately supports a non-App resource fallback.
     // Other presentation tools need their own Host descriptor to render a card.
-    tool_name != "open_webcodex_workbench"
+    tool_name != zxcz_core::legacy_compat::LEGACY_WORKBENCH_TOOL_NAME
         && lookup_tool_definition(tool_name).is_some_and(|definition| definition.presents_app())
 }
 

@@ -985,7 +985,7 @@ fn managed_worktree_uses_authorized_namespace_and_keeps_follow_up_cwd_allowed() 
         ),
     ));
     let worktree = PathBuf::from(created["path"].as_str().unwrap());
-    let expected_namespace = allowed.join(".webcodex-worktrees").canonicalize().unwrap();
+    let expected_namespace = allowed.join(".zxcz-worktrees").canonicalize().unwrap();
     assert_eq!(
         worktree.parent().unwrap().canonicalize().unwrap(),
         expected_namespace
@@ -1035,7 +1035,7 @@ fn managed_worktree_does_not_escape_an_exact_source_allowed_root() {
     assert_eq!(error["error_code"], "managed_worktree_root_unavailable");
     assert_eq!(error["state_changed"], false);
     assert!(
-        !tmp.path().join(".webcodex-worktrees").exists(),
+        !tmp.path().join(".zxcz-worktrees").exists(),
         "managed bootstrap must not create a sibling outside allowed_roots"
     );
 }
@@ -1066,7 +1066,7 @@ fn managed_worktree_expected_source_identity_is_revalidated_before_creation() {
     );
     assert_eq!(error["state_changed"], false);
     assert_eq!(error["source_project_id"], "source");
-    assert!(!tmp.path().join(".webcodex-worktrees").exists());
+    assert!(!tmp.path().join(".zxcz-worktrees").exists());
 }
 
 #[cfg(unix)]
@@ -1110,7 +1110,7 @@ fn managed_worktree_expected_source_identity_denies_symlink_source_switched_to_o
         "the symlink must resolve to the registered project it points at"
     );
     assert!(
-        !tmp.path().join(".webcodex-worktrees").exists(),
+        !tmp.path().join(".zxcz-worktrees").exists(),
         "an identity mismatch must deny before any worktree side effect"
     );
     assert_eq!(
@@ -1172,7 +1172,7 @@ fn managed_worktree_expected_source_identity_resume_denies_symlink_source_switch
         "the existing managed worktree must remain untouched"
     );
     assert_eq!(
-        std::fs::read_dir(tmp.path().join(".webcodex-worktrees"))
+        std::fs::read_dir(tmp.path().join(".zxcz-worktrees"))
             .unwrap()
             .count(),
         1,
@@ -1226,7 +1226,7 @@ fn managed_worktree_expected_source_identity_allows_resume_without_duplicate() {
         "a matching identity resume must reuse the existing managed record"
     );
     assert_eq!(
-        std::fs::read_dir(tmp.path().join(".webcodex-worktrees"))
+        std::fs::read_dir(tmp.path().join(".zxcz-worktrees"))
             .unwrap()
             .count(),
         1,
@@ -1464,7 +1464,7 @@ fn managed_worktree_invalid_and_missing_base_refs_fail_deterministically() {
     assert_eq!(missing["error_code"], "base_ref_resolution_failed");
     assert_eq!(missing["state_changed"], false);
     assert_eq!(missing["base_ref"], "refs/heads/does-not-exist");
-    assert!(!tmp.path().join(".webcodex-worktrees").exists());
+    assert!(!tmp.path().join(".zxcz-worktrees").exists());
 }
 
 #[test]
@@ -2347,7 +2347,7 @@ fn managed_worktree_share_grant_rejects_flipped_source_outside_grant() {
     assert_eq!(error["state_changed"], false);
     // No side effects: no extra registration and no managed-worktree namespace.
     assert_eq!(managed_registry_records(&registry), 1);
-    assert!(!tmp.path().join(".webcodex-worktrees").exists());
+    assert!(!tmp.path().join(".zxcz-worktrees").exists());
 }
 
 #[test]

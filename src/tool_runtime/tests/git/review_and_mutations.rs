@@ -187,10 +187,10 @@ async fn review_snapshot_continuation_rechecks_source_after_diff() {
     // The immutable page and trailing live identity check now share one Runner
     // request. Inject the branch change between those stages, not after the
     // entire observation has already finished on the Runner.
-    let marker = "printf 'WEBCODEX_REVIEW_FINAL_FENCE";
+    let marker = "printf 'ZXCZ_REVIEW_FINAL_FENCE";
     assert!(script.contains(marker));
     *script = script.replacen(marker,
-        "git switch -c review-concurrent-branch >/dev/null 2>&1\nprintf 'WEBCODEX_REVIEW_FINAL_FENCE", 1);
+        "git switch -c review-concurrent-branch >/dev/null 2>&1\nprintf 'ZXCZ_REVIEW_FINAL_FENCE", 1);
     complete_agent_request_by_running_locally(&runtime, client, diff).await;
     let result = collect_review_task(&runtime, client, next).await;
     assert!(!result.success, "{result:?}");

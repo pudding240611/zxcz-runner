@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn server_runtime_uses_large_worker_stack() {
-        let runtime = build_server_runtime().expect("build WebCodex Server runtime");
+        let runtime = build_server_runtime().expect("build zxcz-server runtime");
         let stack_size = runtime.block_on(async {
             tokio::spawn(async {
                 // SAFETY: pthread_self returns the current worker thread and
@@ -75,11 +75,11 @@ mod tests {
                 unsafe { libc::pthread_get_stacksize_np(libc::pthread_self()) }
             })
             .await
-            .expect("observe WebCodex Server worker")
+            .expect("observe zxcz-server worker")
         });
         assert!(
             stack_size >= SERVER_RUNTIME_STACK_SIZE,
-            "WebCodex Server worker stack was {stack_size} bytes; expected at least {SERVER_RUNTIME_STACK_SIZE}"
+            "zxcz-server worker stack was {stack_size} bytes; expected at least {SERVER_RUNTIME_STACK_SIZE}"
         );
     }
 }

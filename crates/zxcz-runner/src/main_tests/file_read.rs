@@ -113,7 +113,10 @@ fn runner_file_read_range_reads_large_file_subset_under_max_bytes() {
         &file_read_request(tmp.path(), "large.txt", Some(250), Some(252), Some(1024)),
     ));
 
-    assert_eq!(out["format"], "webcodex.file_read_range.v1");
+    assert_eq!(
+        out["format"],
+        zxcz_core::legacy_compat::WIRE_FILE_READ_RANGE_FORMAT
+    );
     assert_eq!(out["content"], "line-0250\nline-0251\nline-0252");
     assert_eq!(out["total_lines"], 500);
     assert_eq!(out["start_line"], 250);

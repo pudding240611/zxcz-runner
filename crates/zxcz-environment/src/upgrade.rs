@@ -116,6 +116,8 @@ struct UpgradeJournal {
     replacement_started: bool,
     #[serde(default)]
     snapshot_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_origin: Option<(EnvironmentRecord, Vec<ServiceSpec>, Vec<ServiceSpec>)>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct DesktopBackup {
@@ -130,41 +132,124 @@ fn managed_desktop_target(binaries: &RuntimeBinaries) -> Option<PathBuf> {
     // Linux .desktop entries, NSIS metadata, and OS launcher registrations
     // belong to the package manager's installation transaction.
     let runtime = binaries.cli.parent()?;
-    if binaries.cli != runtime.join(format!("webcodex{}", std::env::consts::EXE_SUFFIX))
-        || binaries.server
-            != runtime.join(format!("webcodex-server{}", std::env::consts::EXE_SUFFIX))
-        || binaries.runner
-            != runtime.join(format!("webcodex-runner{}", std::env::consts::EXE_SUFFIX))
+    let is_canonical_bins = binaries.cli
+        == runtime.join(format!("zxcz{}", std::env::consts::EXE_SUFFIX))
+        && binaries.server == runtime.join(format!("zxcz-server{}", std::env::consts::EXE_SUFFIX))
+        && binaries.runner == runtime.join(format!("zxcz-runner{}", std::env::consts::EXE_SUFFIX));
+    let legacy = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES;
+    let is_legacy_bins = binaries.cli
+        == runtime.join(format!("{}{}", legacy[0], std::env::consts::EXE_SUFFIX))
+        && binaries.server
+            == runtime.join(format!("{}{}", legacy[1], std::env::consts::EXE_SUFFIX))
+        && binaries.runner
+            == runtime.join(format!("{}{}", legacy[2], std::env::consts::EXE_SUFFIX));
+    #[cfg(target_os = "linux")]
+    {
+        if is_canonical_bins && runtime == Path::new("/usr/lib/zxcz/zxcz-runtime") {
+            return Some(PathBuf::from("/usr/lib/zxcz/zxcz-desktop"));
+        }
+        if is_legacy_bins
+            && runtime == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR)
+        {
+            return Some(PathBuf::from(
+                zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN,
+            ));
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if is_canonical_bins && runtime == Path::new("/Library/Application Support/zxcz/runtime") {
+            return Some(PathBuf::from("/Applications/zxcz Desktop.app"));
+        }
+        if is_legacy_bins
+            && runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR)
+        {
+            return Some(PathBuf::from(
+                zxcz_core::legacy_compat::LEGACY_MACOS_DESKTOP_APP,
+            ));
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (is_canonical_bins, is_legacy_bins);
+        None
+    }
+}
+
+fn canonical_migration_targets(
+    binaries: &RuntimeBinaries,
+    flavor: PackageFlavor,
+) -> Option<(RuntimeBinaries, Option<PathBuf>)> {
+    let runtime = binaries.cli.parent()?;
+    let legacy = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES;
+    if binaries.cli != runtime.join(format!("{}{}", legacy[0], std::env::consts::EXE_SUFFIX))
+        || binaries.server != runtime.join(format!("{}{}", legacy[1], std::env::consts::EXE_SUFFIX))
+        || binaries.runner != runtime.join(format!("{}{}", legacy[2], std::env::consts::EXE_SUFFIX))
     {
         return None;
     }
     #[cfg(target_os = "linux")]
-    {
-        (runtime == Path::new("/usr/lib/webcodex/webcodex-runtime"))
-            .then(|| PathBuf::from("/usr/lib/webcodex/webcodex-desktop"))
+    if runtime == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR) {
+        let canonical_dir = Path::new("/usr/lib/zxcz/zxcz-runtime");
+        let canonical_bins = RuntimeBinaries {
+            cli: canonical_dir.join("zxcz"),
+            server: canonical_dir.join("zxcz-server"),
+            runner: canonical_dir.join("zxcz-runner"),
+        };
+        let desktop = flavor
+            .is_full()
+            .then(|| PathBuf::from("/usr/lib/zxcz/zxcz-desktop"));
+        return Some((canonical_bins, desktop));
     }
     #[cfg(target_os = "macos")]
-    {
-        (runtime == Path::new("/Library/Application Support/WebCodex/runtime"))
-            .then(|| PathBuf::from("/Applications/WebCodex Desktop.app"))
+    if runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR) {
+        let canonical_dir = Path::new("/Library/Application Support/zxcz/runtime");
+        let canonical_bins = RuntimeBinaries {
+            cli: canonical_dir.join("zxcz"),
+            server: canonical_dir.join("zxcz-server"),
+            runner: canonical_dir.join("zxcz-runner"),
+        };
+        let desktop = flavor
+            .is_full()
+            .then(|| PathBuf::from("/Applications/zxcz Desktop.app"));
+        return Some((canonical_bins, desktop));
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        None
-    }
+    let _ = flavor;
+    None
 }
+
+#[cfg(test)]
 fn desktop_installed_hash(path: &Path) -> SetupResultValue<String> {
+    desktop_installed_hash_for_target(path, path)
+}
+
+fn desktop_installed_hash_for_target(
+    tree_path: &Path,
+    target_desktop_path: &Path,
+) -> SetupResultValue<String> {
     #[cfg(target_os = "linux")]
     {
-        desktop_tree::digest_named(path, Some("webcodex-desktop"))
+        let main_name = if target_desktop_path
+            == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN)
+            || target_desktop_path.file_name().and_then(|n| n.to_str())
+                == Some(zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY)
+        {
+            zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY
+        } else {
+            "zxcz-desktop"
+        };
+        desktop_tree::digest_named(tree_path, Some(main_name))
     }
     #[cfg(target_os = "macos")]
     {
-        desktop_tree::digest(path)
+        let _ = target_desktop_path;
+        desktop_tree::digest(tree_path)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = path;
+        let _ = (tree_path, target_desktop_path);
         Err(SetupDiagnostic::io())
     }
 }
@@ -204,9 +289,9 @@ fn snapshot_desktop(
     });
     #[cfg(unix)]
     desktop_tree::copy(&target, &backup)?;
-    let sha256 = desktop_installed_hash(&backup)?;
+    let sha256 = desktop_installed_hash_for_target(&backup, &target)?;
     let directory_modes_sha256 = desktop_directory_modes_hash(&backup)?;
-    if desktop_installed_hash(&target)? != sha256
+    if desktop_installed_hash_for_target(&target, &target)? != sha256
         || desktop_directory_modes_hash(&target)? != directory_modes_sha256
     {
         return Err(error(
@@ -443,8 +528,10 @@ pub(crate) async fn verify_prepared_installation_for(
     if let Some(desktop) = &journal.desktop {
         if managed_desktop_target(&journal.record.request.binaries).as_ref()
             != Some(&desktop.target)
-            || desktop_installed_hash(&desktop.backup)? != desktop.sha256
-            || desktop_installed_hash(&desktop.target)? != desktop.sha256
+            || desktop_installed_hash_for_target(&desktop.backup, &desktop.target)?
+                != desktop.sha256
+            || desktop_installed_hash_for_target(&desktop.target, &desktop.target)?
+                != desktop.sha256
             || desktop_directory_modes_hash(&desktop.backup)? != desktop.directory_modes_sha256
             || desktop_directory_modes_hash(&desktop.target)? != desktop.directory_modes_sha256
         {
@@ -488,6 +575,26 @@ pub(crate) struct FrozenInstallerUpgrade {
     pub installed_cli: PathBuf,
     pub candidate_cli_sha256: String,
     pub backup_cli: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_binaries: Option<RuntimeBinaries>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_desktop: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrated_services: Vec<ServiceSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrated_all_services: Vec<ServiceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_record_fingerprint: Option<String>,
+}
+
+#[cfg(unix)]
+impl FrozenInstallerUpgrade {
+    pub(crate) fn target_cli(&self) -> &Path {
+        self.migrated_binaries
+            .as_ref()
+            .map(|b| b.cli.as_path())
+            .unwrap_or(&self.installed_cli)
+    }
 }
 
 #[cfg(unix)]
@@ -596,7 +703,7 @@ pub(crate) fn freeze_installer_upgrade(
             } else {
                 "desktop"
             })
-            || desktop_installed_hash(&item.backup)? != item.sha256
+            || desktop_installed_hash_for_target(&item.backup, &item.target)? != item.sha256
             || desktop_directory_modes_hash(&item.backup)? != item.directory_modes_sha256
         {
             return Err(error(
@@ -608,18 +715,50 @@ pub(crate) fn freeze_installer_upgrade(
     let cli = journal
         .candidate
         .artifacts
-        .get("webcodex")
+        .get("zxcz")
         .ok_or_else(|| error("candidate_components", "The prepared CLI is missing"))?;
     let backup_cli = journal
         .programs
         .iter()
-        .find(|backup| backup.name == "webcodex")
+        .find(|backup| backup.name == "zxcz")
         .ok_or_else(|| {
             error(
                 "upgrade_backup_changed",
                 "The retained CLI backup is missing",
             )
         })?;
+    let (
+        migrated_binaries,
+        migrated_desktop,
+        migrated_services,
+        migrated_all_services,
+        migrated_record_fingerprint,
+    ) = if let Some((canonical_bins, canonical_desktop)) = canonical_migration_targets(
+        &journal.record.request.binaries,
+        journal.candidate.package_flavor,
+    ) {
+        let mut migrated_record = journal.record.clone();
+        migrated_record.request.binaries = canonical_bins.clone();
+        let store = EnvironmentStore::open(root.clone())?;
+        let migrated_all = configured_specs(&store, &migrated_record)?;
+        let running_components: Vec<Component> =
+            journal.services.iter().map(|s| s.component).collect();
+        let migrated_running: Vec<ServiceSpec> = migrated_all
+            .iter()
+            .filter(|s| running_components.contains(&s.component))
+            .cloned()
+            .collect();
+        let fp = hex(&serde_json::to_vec(&migrated_record).map_err(|_| SetupDiagnostic::io())?);
+        (
+            Some(canonical_bins),
+            canonical_desktop,
+            migrated_running,
+            migrated_all,
+            Some(fp),
+        )
+    } else {
+        (None, None, Vec::new(), Vec::new(), None)
+    };
     Ok(FrozenInstallerUpgrade {
         package_flavor: receipt.package_flavor,
         installer_target: receipt.installer_target,
@@ -641,6 +780,11 @@ pub(crate) fn freeze_installer_upgrade(
         ),
         candidate_cli_sha256: cli.sha256.clone(),
         backup_cli: backup_cli.backup.clone(),
+        migrated_binaries,
+        migrated_desktop,
+        migrated_services,
+        migrated_all_services,
+        migrated_record_fingerprint,
     })
 }
 
@@ -664,18 +808,27 @@ pub(crate) fn check_frozen_installer_transition(
             )
         })
         .collect();
+    let record_fp = hex(&serde_json::to_vec(&journal.record).map_err(|_| SetupDiagnostic::io())?);
+    let matches_original = record_fp == frozen.record_fingerprint
+        && journal.services == frozen.services
+        && journal.all_services == frozen.all_services;
+    let matches_migrated = frozen
+        .migrated_record_fingerprint
+        .as_deref()
+        .is_some_and(|fp| {
+            record_fp == fp
+                && journal.services == frozen.migrated_services
+                && journal.all_services == frozen.migrated_all_services
+        });
     if journal.installer_target != frozen.installer_target
         || journal.candidate.package_flavor != frozen.package_flavor
         || journal.operation_id != frozen.operation_id
         || journal.record.environment_id != frozen.environment_id
         || journal.record.request.account != frozen.owner
         || journal.candidate.manifest_sha256 != frozen.manifest_sha256
-        || hex(&serde_json::to_vec(&journal.record).map_err(|_| SetupDiagnostic::io())?)
-            != frozen.record_fingerprint
+        || (!matches_original && !matches_migrated)
         || hex(&serde_json::to_vec(&journal.candidate).map_err(|_| SetupDiagnostic::io())?)
             != frozen.candidate_fingerprint
-        || journal.services != frozen.services
-        || journal.all_services != frozen.all_services
         || programs != frozen.programs
         || journal.desktop != frozen.desktop
     {
@@ -696,7 +849,13 @@ pub(crate) fn check_frozen_installer_transition(
 
 #[cfg(unix)]
 pub(crate) fn installed_cli_matches(frozen: &FrozenInstallerUpgrade) -> bool {
-    digest(&frozen.installed_cli).ok().as_deref() == Some(&frozen.candidate_cli_sha256)
+    let target = frozen.target_cli();
+    if frozen.migrated_binaries.is_some()
+        && crate::unified_update::verify_installed_update_cli(target).is_err()
+    {
+        return false;
+    }
+    digest(target).ok().as_deref() == Some(&frozen.candidate_cli_sha256)
 }
 fn error(code: &str, message: &str) -> SetupDiagnostic {
     SetupDiagnostic::new(code, message, "Keep the installed version and saved credentials; inspect environment doctor before resuming this upgrade")
@@ -937,7 +1096,7 @@ fn parse_desktop_payload(
         .map_err(|_| SetupDiagnostic::io())?;
     if executable
         != artifacts
-            .get("webcodex-desktop")
+            .get("zxcz-desktop")
             .ok_or_else(|| error("candidate_components", "Desktop binary is missing"))?
             .path
     {
@@ -947,7 +1106,7 @@ fn parse_desktop_payload(
         ));
     }
     #[cfg(unix)]
-    if desktop_installed_hash(&path)? != expected {
+    if desktop_installed_hash_for_target(&path, &path)? != expected {
         return Err(error(
             "candidate_checksum",
             "Desktop payload tree differs from the published manifest",
@@ -1015,8 +1174,8 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
     let workflow = string(&manifest, "source_workflow_ref")?;
     if manifest.get("local_preview").is_some()
         || ![
-            "yyjeqhc/webcodex/.github/workflows/release-build.yml@",
-            "Xiiiing/webcodex/.github/workflows/release-build.yml@",
+            "pudding240611/zxcz-runner/.github/workflows/release-build.yml@",
+            "pudding240611/zxcz-runner/.github/workflows/fork-runtime.yml@",
         ]
         .iter()
         .any(|prefix| workflow.starts_with(prefix))
@@ -1130,7 +1289,7 @@ pub fn verify_upgrade_candidate(root: &Path) -> SetupResultValue<UpgradeCandidat
         {
             return Err(error("candidate_data_compatibility", "This version requires a protocol or persistent-data migration that is not supported"));
         }
-        if matches!(name, "webcodex-server" | "webcodex-runner")
+        if matches!(name, "zxcz-server" | "zxcz-runner")
             && info.agent_protocol_generation
                 != Some(zxcz_core::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2.get())
         {
@@ -1217,14 +1376,14 @@ pub async fn verify_same_installed_package(
         ));
     }
     #[cfg(target_os = "linux")]
-    if expected_runtime_dir != Path::new("/usr/lib/webcodex/webcodex-runtime") {
+    if expected_runtime_dir != Path::new("/usr/lib/zxcz/zxcz-runtime") {
         return Err(error(
             "installer_targets",
             "The Linux package runtime target differs",
         ));
     }
     #[cfg(target_os = "macos")]
-    if expected_runtime_dir != Path::new("/Library/Application Support/WebCodex/runtime") {
+    if expected_runtime_dir != Path::new("/Library/Application Support/zxcz/runtime") {
         return Err(error(
             "installer_targets",
             "The macOS package runtime target differs",
@@ -1233,9 +1392,9 @@ pub async fn verify_same_installed_package(
     let installed = package::verify_candidate_flavor(
         candidate.package_flavor,
         &RuntimeBinaries {
-            cli: expected_runtime_dir.join("webcodex"),
-            server: expected_runtime_dir.join("webcodex-server"),
-            runner: expected_runtime_dir.join("webcodex-runner"),
+            cli: expected_runtime_dir.join("zxcz"),
+            server: expected_runtime_dir.join("zxcz-server"),
+            runner: expected_runtime_dir.join("zxcz-runner"),
         },
         PackageInspection::InstallerHook,
     )?;
@@ -1243,16 +1402,16 @@ pub async fn verify_same_installed_package(
     let desktop = candidate.desktop.as_ref();
     for (name, target) in [
         (
-            "webcodex",
-            expected_runtime_dir.join(format!("webcodex{}", std::env::consts::EXE_SUFFIX)),
+            "zxcz",
+            expected_runtime_dir.join(format!("zxcz{}", std::env::consts::EXE_SUFFIX)),
         ),
         (
-            "webcodex-server",
-            expected_runtime_dir.join(format!("webcodex-server{}", std::env::consts::EXE_SUFFIX)),
+            "zxcz-server",
+            expected_runtime_dir.join(format!("zxcz-server{}", std::env::consts::EXE_SUFFIX)),
         ),
         (
-            "webcodex-runner",
-            expected_runtime_dir.join(format!("webcodex-runner{}", std::env::consts::EXE_SUFFIX)),
+            "zxcz-runner",
+            expected_runtime_dir.join(format!("zxcz-runner{}", std::env::consts::EXE_SUFFIX)),
         ),
     ] {
         verify_installed_target_path(&target)?;
@@ -1275,12 +1434,12 @@ pub async fn verify_same_installed_package(
     let desktop = desktop
         .ok_or_else(|| error("candidate_manifest", "Desktop payload evidence is missing"))?;
     #[cfg(target_os = "linux")]
-    let desktop_target = PathBuf::from("/usr/lib/webcodex/webcodex-desktop");
+    let desktop_target = PathBuf::from("/usr/lib/zxcz/zxcz-desktop");
     #[cfg(target_os = "macos")]
-    let desktop_target = PathBuf::from("/Applications/WebCodex Desktop.app");
+    let desktop_target = PathBuf::from("/Applications/zxcz Desktop.app");
     verify_installed_target_path(&desktop_target)?;
     #[cfg(unix)]
-    if desktop_installed_hash(&desktop_target)? != desktop.sha256 {
+    if desktop_installed_hash_for_target(&desktop_target, &desktop_target)? != desktop.sha256 {
         return Err(error(
             "installer_not_same",
             "The installed Desktop tree differs from the published package",
@@ -1327,7 +1486,7 @@ impl NativeEnvironment {
         let token = if record.request.local_server() {
             crate::native::bootstrap_token(store)?
         } else {
-            read_secret(&store.root().join("webcodex-user-token"))?
+            read_secret(&crate::native::user_token_path_for_read(store.root()))?
         };
         let runtime = self
             .post(
@@ -1339,7 +1498,7 @@ impl NativeEnvironment {
             .await?;
         let runner = if !record.request.local_server() {
             if let Some(client_id) = &record.runner_client_id {
-                let token = read_secret(&store.root().join("webcodex-user-token"))?;
+                let token = read_secret(&crate::native::user_token_path_for_read(store.root()))?;
                 Some(
                     self.post(
                         &record.request.server_url,
@@ -1592,9 +1751,9 @@ impl NativeEnvironment {
             let mut programs = Vec::new();
             let mut bytes_left = SNAPSHOT_LIMIT;
             for (name, target) in [
-                ("webcodex", &record.request.binaries.cli),
-                ("webcodex-server", &record.request.binaries.server),
-                ("webcodex-runner", &record.request.binaries.runner),
+                ("zxcz", &record.request.binaries.cli),
+                ("zxcz-server", &record.request.binaries.server),
+                ("zxcz-runner", &record.request.binaries.runner),
             ] {
                 let target = target.canonicalize().map_err(|_| SetupDiagnostic::io())?;
                 let copy = backup.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -1629,11 +1788,18 @@ impl NativeEnvironment {
                 }
             }
             let data = if record.request.local_server() {
-                let env = read_secret(&store.root().join("server/webcodex.env"))?;
+                let env = read_secret(&crate::native::server_env_path_for_read(store.root()))?;
                 let data = PathBuf::from(
-                    crate::native::env_value(env.expose(), "ZXCZ_DATA").ok_or_else(|| {
-                        error("upgrade_data_path", "Server data location is unavailable")
-                    })?,
+                    crate::native::env_value(env.expose(), "ZXCZ_DATA")
+                        .or_else(|| {
+                            crate::native::env_value(
+                                env.expose(),
+                                zxcz_core::legacy_compat::LEGACY_ENV_DATA,
+                            )
+                        })
+                        .ok_or_else(|| {
+                            error("upgrade_data_path", "Server data location is unavailable")
+                        })?,
                 );
                 if !data.is_absolute() {
                     return Err(error(
@@ -1676,6 +1842,7 @@ impl NativeEnvironment {
                 rollback_from: None,
                 replacement_started: false,
                 snapshot_digest: None,
+                legacy_origin: None,
             };
             save(store, &journal)?;
             journal
@@ -1783,8 +1950,10 @@ impl NativeEnvironment {
         }
         verify_stopped(store, journal)?;
         if let Some(desktop) = &journal.desktop {
-            if desktop_installed_hash(&desktop.target)? != desktop.sha256
-                || desktop_installed_hash(&desktop.backup)? != desktop.sha256
+            if desktop_installed_hash_for_target(&desktop.target, &desktop.target)?
+                != desktop.sha256
+                || desktop_installed_hash_for_target(&desktop.backup, &desktop.target)?
+                    != desktop.sha256
                 || desktop_directory_modes_hash(&desktop.target)? != desktop.directory_modes_sha256
                 || desktop_directory_modes_hash(&desktop.backup)? != desktop.directory_modes_sha256
             {
@@ -1907,25 +2076,59 @@ impl NativeEnvironment {
     ) -> SetupResultValue<()> {
         journal.phase = Phase::Verifying;
         save(store, journal)?;
-        for backup in &journal.programs {
-            let artifact = &journal.candidate.artifacts[&backup.name];
-            if digest(&backup.target)? != artifact.sha256 {
-                return Err(error("upgrade_installed_hash", "An installed component does not match the verified candidate; restore the previous installation"));
+        let migration = canonical_migration_targets(
+            &journal.record.request.binaries,
+            journal.candidate.package_flavor,
+        );
+        if let Some((ref canonical_bins, ref canonical_desktop)) = migration {
+            for (name, path) in [
+                ("zxcz", &canonical_bins.cli),
+                ("zxcz-server", &canonical_bins.server),
+                ("zxcz-runner", &canonical_bins.runner),
+            ] {
+                let artifact = &journal.candidate.artifacts[name];
+                if digest(path)? != artifact.sha256 {
+                    return Err(error("upgrade_installed_hash", "An installed component does not match the verified candidate; restore the previous installation"));
+                }
             }
-        }
-        if let Some(desktop) = &journal.desktop {
-            let candidate = journal.candidate.desktop.as_ref().ok_or_else(|| {
-                error(
-                    "upgrade_desktop_missing",
-                    "The candidate has no Desktop payload evidence",
-                )
-            })?;
-            let expected = &candidate.sha256;
-            if desktop_installed_hash(&desktop.target)? != *expected {
-                return Err(error(
-                    "upgrade_installed_hash",
-                    "The installed Desktop tree differs from the published candidate",
-                ));
+            if let Some(desktop_path) = canonical_desktop {
+                let candidate = journal.candidate.desktop.as_ref().ok_or_else(|| {
+                    error(
+                        "upgrade_desktop_missing",
+                        "The candidate has no Desktop payload evidence",
+                    )
+                })?;
+                if desktop_installed_hash_for_target(desktop_path, desktop_path)?
+                    != candidate.sha256
+                {
+                    return Err(error(
+                        "upgrade_installed_hash",
+                        "The installed Desktop tree differs from the published candidate",
+                    ));
+                }
+            }
+        } else {
+            for backup in &journal.programs {
+                let artifact = &journal.candidate.artifacts[&backup.name];
+                if digest(&backup.target)? != artifact.sha256 {
+                    return Err(error("upgrade_installed_hash", "An installed component does not match the verified candidate; restore the previous installation"));
+                }
+            }
+            if let Some(desktop) = &journal.desktop {
+                let candidate = journal.candidate.desktop.as_ref().ok_or_else(|| {
+                    error(
+                        "upgrade_desktop_missing",
+                        "The candidate has no Desktop payload evidence",
+                    )
+                })?;
+                let expected = &candidate.sha256;
+                if desktop_installed_hash_for_target(&desktop.target, &desktop.target)? != *expected
+                {
+                    return Err(error(
+                        "upgrade_installed_hash",
+                        "The installed Desktop tree differs from the published candidate",
+                    ));
+                }
             }
         }
         if !journal.replacement_started {
@@ -1934,6 +2137,92 @@ impl NativeEnvironment {
                     return Err(error("upgrade_data_changed", "Server data changed after the installation snapshot; it was not overwritten"));
                 }
             }
+        }
+        if let Some((canonical_bins, _)) = migration {
+            if journal.legacy_origin.is_none() {
+                journal.legacy_origin = Some((
+                    journal.record.clone(),
+                    journal.services.clone(),
+                    journal.all_services.clone(),
+                ));
+            }
+            journal.replacement_started = true;
+            save(store, journal)?;
+            let mut migrated_record = journal.record.clone();
+            migrated_record.request.binaries = canonical_bins;
+            let migrated_all = configured_specs(store, &migrated_record)?;
+            let running_components: Vec<Component> =
+                journal.services.iter().map(|s| s.component).collect();
+            let migrated_running: Vec<ServiceSpec> = migrated_all
+                .iter()
+                .filter(|s| running_components.contains(&s.component))
+                .cloned()
+                .collect();
+            for old_spec in &journal.all_services {
+                let status = ServiceManager::inspect_for_control(old_spec)
+                    .map_err(crate::native::service_error)?;
+                if status.ownership == Ownership::Absent && !status.installed {
+                    continue;
+                }
+                if status.ownership == Ownership::Owned {
+                    crate::privilege::service_operation_spec(
+                        store,
+                        &journal.record,
+                        old_spec.clone(),
+                        ServiceOperation::Stop,
+                        None,
+                    )
+                    .await?;
+                }
+                crate::privilege::service_operation_spec(
+                    store,
+                    &journal.record,
+                    old_spec.clone(),
+                    ServiceOperation::Uninstall,
+                    None,
+                )
+                .await?;
+                let after = ServiceManager::inspect_for_control(old_spec)
+                    .map_err(crate::native::service_error)?;
+                if after.ownership != Ownership::Absent || after.installed {
+                    return Err(error(
+                        "upgrade_service_uninstall",
+                        "An old service unit remained installed after uninstall",
+                    ));
+                }
+            }
+            for new_spec in &migrated_all {
+                crate::privilege::service_operation_spec(
+                    store,
+                    &migrated_record,
+                    new_spec.clone(),
+                    ServiceOperation::Install,
+                    None,
+                )
+                .await?;
+            }
+            for component in [Component::Server, Component::Runner, Component::Tunnel] {
+                for spec in migrated_running
+                    .iter()
+                    .filter(|spec| spec.component == component)
+                {
+                    crate::privilege::service_operation_spec(
+                        store,
+                        &migrated_record,
+                        spec.clone(),
+                        ServiceOperation::Start,
+                        None,
+                    )
+                    .await?;
+                }
+            }
+            journal.record = migrated_record.clone();
+            journal.all_services = migrated_all;
+            journal.services = migrated_running;
+            self.verify_original_running(store, journal).await?;
+            store.save_environment(&migrated_record)?;
+            persist_final_decision(store, journal, Phase::Committed)?;
+            return crate::upgrade_transport::end_maintenance(store, &journal.record).await;
         }
         for component in [Component::Server, Component::Runner, Component::Tunnel] {
             if component == Component::Server
@@ -2020,7 +2309,10 @@ impl NativeEnvironment {
                     .iter()
                     .any(|backup| digest(&backup.target).ok().as_deref() != Some(&backup.sha256))
                 || journal.desktop.as_ref().is_some_and(|backup| {
-                    desktop_installed_hash(&backup.target).ok().as_deref() != Some(&backup.sha256)
+                    desktop_installed_hash_for_target(&backup.target, &backup.target)
+                        .ok()
+                        .as_deref()
+                        != Some(&backup.sha256)
                         || (!backup.directory_modes_sha256.is_empty()
                             && desktop_directory_modes_hash(&backup.target).ok().as_deref()
                                 != Some(&backup.directory_modes_sha256))
@@ -2041,38 +2333,87 @@ impl NativeEnvironment {
         let from = journal.rollback_from.unwrap_or(journal.phase);
         journal.rollback_from = Some(from);
         journal.phase = Phase::Restoring;
+        let migration_origin = journal.legacy_origin.clone().or_else(|| {
+            canonical_migration_targets(
+                &journal.record.request.binaries,
+                journal.candidate.package_flavor,
+            )
+            .map(|_| {
+                (
+                    journal.record.clone(),
+                    journal.services.clone(),
+                    journal.all_services.clone(),
+                )
+            })
+        });
+        if let Some((ref legacy_record, ref legacy_services, ref legacy_all_services)) =
+            migration_origin
+        {
+            journal.record = legacy_record.clone();
+            journal.services = legacy_services.clone();
+            journal.all_services = legacy_all_services.clone();
+        }
         save(store, &journal)?;
         let may_have_replaced = matches!(
             from,
             Phase::SnapshotReady | Phase::Verifying | Phase::RecoveryRequired
-        ) || journal
-            .programs
-            .iter()
-            .any(|backup| digest(&backup.target).ok().as_deref() != Some(&backup.sha256));
+        ) || journal.replacement_started
+            || journal
+                .programs
+                .iter()
+                .any(|backup| digest(&backup.target).ok().as_deref() != Some(&backup.sha256));
         if may_have_replaced {
-            for component in [Component::Tunnel, Component::Runner, Component::Server] {
-                for spec in journal
-                    .services
-                    .iter()
-                    .filter(|spec| spec.component == component)
-                {
-                    crate::privilege::service_operation_spec(
+            if let Some((ref legacy_record, _, ref legacy_all_services)) = migration_origin {
+                if let Some((canonical_bins, _)) = canonical_migration_targets(
+                    &legacy_record.request.binaries,
+                    journal.candidate.package_flavor,
+                ) {
+                    let mut migrated_record = legacy_record.clone();
+                    migrated_record.request.binaries = canonical_bins;
+                    let migrated_all = configured_specs(store, &migrated_record)?;
+                    rollback_cleanup_canonical_and_prepare_legacy(
                         store,
-                        &journal.record,
-                        spec.clone(),
-                        ServiceOperation::Stop,
-                        None,
+                        legacy_record,
+                        &migrated_record,
+                        &migrated_all,
+                        legacy_all_services,
                     )
                     .await?;
                 }
+            } else {
+                for component in [Component::Tunnel, Component::Runner, Component::Server] {
+                    for spec in journal
+                        .services
+                        .iter()
+                        .filter(|spec| spec.component == component)
+                    {
+                        crate::privilege::service_operation_spec(
+                            store,
+                            &journal.record,
+                            spec.clone(),
+                            ServiceOperation::Stop,
+                            None,
+                        )
+                        .await?;
+                    }
+                }
+                verify_stopped(store, &journal)?;
             }
-            verify_stopped(store, &journal)?;
             crate::privilege::restore_upgrade_programs(
                 store,
                 &journal.record,
                 &journal.operation_id,
             )
             .await?;
+            if let Some((ref legacy_record, _, ref legacy_all_services)) = migration_origin {
+                rollback_reinstall_missing_legacy_services(
+                    store,
+                    legacy_record,
+                    legacy_all_services,
+                )
+                .await?;
+                store.save_environment(legacy_record)?;
+            }
             if journal.replacement_started {
                 if let (Some(data), Some(snapshot), Some(expected)) = (
                     &journal.data,
@@ -2203,7 +2544,7 @@ impl NativeEnvironment {
             let token = if journal.record.request.local_server() {
                 crate::native::bootstrap_token(store)?
             } else {
-                read_secret(&store.root().join("webcodex-user-token"))?
+                read_secret(&crate::native::user_token_path_for_read(store.root()))?
             };
             self.post(
                 &journal.record.request.server_url,
@@ -2219,7 +2560,8 @@ impl NativeEnvironment {
                         "The original Runner identity is missing",
                     )
                 })?;
-                let user_token = read_secret(&store.root().join("webcodex-user-token"))?;
+                let user_token =
+                    read_secret(&crate::native::user_token_path_for_read(store.root()))?;
                 let runner = self
                     .post(
                         &journal.record.request.server_url,
@@ -2290,10 +2632,13 @@ fn legacy_tunnel_service_spec(
     profile_id: &str,
 ) -> ServiceSpec {
     let directory = store.root().join("server/tunnels").join(profile_id);
-    let env_file = directory.join("webcodex.env");
+    let env_file = directory.join("zxcz.env");
     ServiceSpec {
         scope: record.request.service_scope,
-        id: format!("webcodex-tunnel-{profile_id}"),
+        id: format!(
+            "{}{profile_id}",
+            zxcz_core::legacy_compat::LEGACY_TUNNEL_SERVICE_PREFIX
+        ),
         component: Component::Tunnel,
         program: record.request.binaries.cli.clone(),
         args: Vec::new(),
@@ -2308,6 +2653,7 @@ fn legacy_tunnel_service_spec(
         env_file: Some(env_file),
         environment: BTreeMap::new(),
         linux_socket: None,
+        exact_brand: false,
     }
 }
 
@@ -2335,7 +2681,7 @@ fn reject_active_or_installed_legacy_tunnels(
             return Err(SetupDiagnostic::new(
                 "upgrade_retired_tunnel",
                 "Legacy tunnel.json contains an invalid Tunnel profile entry",
-                "Remove legacy webcodex-tunnel-* services and tunnel.json before running upgrade",
+                "Remove legacy tunnel services and tunnel.json before running upgrade",
             ));
         }
         let is_standalone = profile
@@ -2346,7 +2692,7 @@ fn reject_active_or_installed_legacy_tunnels(
             return Err(SetupDiagnostic::new(
                 "upgrade_retired_tunnel",
                 "Installed standalone Tunnel services are retired and must be removed before upgrading",
-                "Stop and uninstall legacy webcodex-tunnel-<profile> services and remove tunnel.json before running upgrade",
+                "Stop and uninstall legacy tunnel services and remove tunnel.json before running upgrade",
             ));
         }
         if is_standalone && record.request.local_server() {
@@ -2355,7 +2701,7 @@ fn reject_active_or_installed_legacy_tunnels(
                 return Err(SetupDiagnostic::new(
                     "upgrade_retired_tunnel",
                     "A legacy standalone Tunnel service is still present or could not be verified absent",
-                    "Stop and uninstall legacy webcodex-tunnel-<profile> services and remove tunnel.json before running upgrade",
+                    "Stop and uninstall legacy tunnel services and remove tunnel.json before running upgrade",
                 ));
             }
         }
@@ -2377,6 +2723,152 @@ fn configured_specs(
     }
     Ok(out)
 }
+async fn rollback_cleanup_canonical_and_prepare_legacy(
+    store: &EnvironmentStore,
+    legacy_record: &EnvironmentRecord,
+    migrated_record: &EnvironmentRecord,
+    migrated_all: &[ServiceSpec],
+    legacy_all_services: &[ServiceSpec],
+) -> SetupResultValue<()> {
+    for component in [Component::Tunnel, Component::Runner, Component::Server] {
+        for new_spec in migrated_all
+            .iter()
+            .filter(|spec| spec.component == component)
+        {
+            let exact_new_spec = new_spec.clone().with_exact_brand();
+            let status = ServiceManager::inspect_for_control(&exact_new_spec)
+                .map_err(crate::native::service_error)?;
+            if status.ownership == Ownership::Foreign {
+                return Err(error(
+                    "upgrade_service_foreign",
+                    "A foreign service occupies a canonical migration target",
+                ));
+            }
+            if status.ownership == Ownership::Owned
+                || (cfg!(target_os = "linux")
+                    && status.installed
+                    && status.ownership == Ownership::Unknown)
+            {
+                crate::privilege::service_operation_spec(
+                    store,
+                    migrated_record,
+                    exact_new_spec.clone(),
+                    ServiceOperation::Stop,
+                    None,
+                )
+                .await?;
+            }
+            let after_stop = ServiceManager::inspect_for_control(&exact_new_spec)
+                .map_err(crate::native::service_error)?;
+            if after_stop.ownership != Ownership::Absent || after_stop.installed {
+                crate::privilege::service_operation_spec(
+                    store,
+                    migrated_record,
+                    exact_new_spec.clone(),
+                    ServiceOperation::Uninstall,
+                    None,
+                )
+                .await?;
+                let after_uninstall = ServiceManager::inspect_for_control(&exact_new_spec)
+                    .map_err(crate::native::service_error)?;
+                if after_uninstall.ownership != Ownership::Absent || after_uninstall.installed {
+                    return Err(error(
+                        "upgrade_service_uninstall",
+                        "A canonical service unit remained installed during rollback",
+                    ));
+                }
+            }
+        }
+    }
+    for component in [Component::Tunnel, Component::Runner, Component::Server] {
+        for old_spec in legacy_all_services
+            .iter()
+            .filter(|spec| spec.component == component)
+        {
+            let status = ServiceManager::inspect_for_control(old_spec)
+                .map_err(crate::native::service_error)?;
+            if status.ownership == Ownership::Absent && !status.installed {
+                continue;
+            }
+            if status.ownership == Ownership::Foreign {
+                return Err(error(
+                    "upgrade_service_ownership",
+                    "Cannot confirm legacy service ownership during rollback",
+                ));
+            }
+            if cfg!(target_os = "linux")
+                && status.installed
+                && status.ownership == Ownership::Unknown
+            {
+                crate::privilege::service_operation_spec(
+                    store,
+                    legacy_record,
+                    old_spec.clone(),
+                    ServiceOperation::Stop,
+                    None,
+                )
+                .await?;
+                crate::privilege::service_operation_spec(
+                    store,
+                    legacy_record,
+                    old_spec.clone(),
+                    ServiceOperation::Uninstall,
+                    None,
+                )
+                .await?;
+                let after_uninstall = ServiceManager::inspect_for_control(old_spec)
+                    .map_err(crate::native::service_error)?;
+                if after_uninstall.ownership != Ownership::Absent || after_uninstall.installed {
+                    return Err(error(
+                        "upgrade_service_uninstall",
+                        "A partial legacy service unit remained installed during rollback",
+                    ));
+                }
+                continue;
+            }
+            if status.ownership == Ownership::Unknown {
+                return Err(error(
+                    "upgrade_service_ownership",
+                    "Cannot confirm legacy service ownership during rollback",
+                ));
+            }
+            if status.running != Some(false) {
+                crate::privilege::service_operation_spec(
+                    store,
+                    legacy_record,
+                    old_spec.clone(),
+                    ServiceOperation::Stop,
+                    None,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn rollback_reinstall_missing_legacy_services(
+    store: &EnvironmentStore,
+    legacy_record: &EnvironmentRecord,
+    legacy_all_services: &[ServiceSpec],
+) -> SetupResultValue<()> {
+    for old_spec in legacy_all_services {
+        let status =
+            ServiceManager::inspect_for_control(old_spec).map_err(crate::native::service_error)?;
+        if status.ownership == Ownership::Absent && !status.installed {
+            crate::privilege::service_operation_spec(
+                store,
+                legacy_record,
+                old_spec.clone(),
+                ServiceOperation::Install,
+                None,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 fn verify_stopped(_store: &EnvironmentStore, journal: &UpgradeJournal) -> SetupResultValue<()> {
     verify_service_inventory(journal)?;
     for spec in &journal.all_services {
@@ -2513,9 +3005,9 @@ pub(crate) fn restore_programs_from_journal(
     // Restore the launcher last so a self-replacement failure cannot prevent
     // Server and Runner restoration on platforms that lock running images.
     let expected = [
-        (&journal.record.request.binaries.server, "webcodex-server"),
-        (&journal.record.request.binaries.runner, "webcodex-runner"),
-        (&journal.record.request.binaries.cli, "webcodex"),
+        (&journal.record.request.binaries.server, "zxcz-server"),
+        (&journal.record.request.binaries.runner, "zxcz-runner"),
+        (&journal.record.request.binaries.cli, "zxcz"),
     ];
     if journal.programs.len() != expected.len() {
         return Err(error(
@@ -2524,9 +3016,17 @@ pub(crate) fn restore_programs_from_journal(
         ));
     }
     verify_service_inventory(&journal)?;
+    let is_legacy_migration = canonical_migration_targets(
+        &journal.record.request.binaries,
+        journal.candidate.package_flavor,
+    )
+    .is_some();
     for spec in &journal.all_services {
         let status =
             ServiceManager::inspect_for_control(spec).map_err(crate::native::service_error)?;
+        if is_legacy_migration && status.ownership == Ownership::Absent && !status.installed {
+            continue;
+        }
         if status.ownership != Ownership::Owned || status.running != Some(false) {
             return Err(error(
                 "upgrade_restore_authorization",
@@ -2541,7 +3041,10 @@ pub(crate) fn restore_programs_from_journal(
         .iter()
         .any(|item| digest(&item.target).ok().as_deref() != Some(&item.sha256))
         || journal.desktop.as_ref().is_some_and(|item| {
-            desktop_installed_hash(&item.target).ok().as_deref() != Some(&item.sha256)
+            desktop_installed_hash_for_target(&item.target, &item.target)
+                .ok()
+                .as_deref()
+                != Some(&item.sha256)
                 || desktop_directory_modes_hash(&item.target).ok().as_deref()
                     != Some(&item.directory_modes_sha256)
         });
@@ -2569,13 +3072,16 @@ pub(crate) fn restore_programs_from_journal(
             ));
         }
         for ancestor in item.target.ancestors() {
-            let metadata =
-                std::fs::symlink_metadata(ancestor).map_err(|_| SetupDiagnostic::io())?;
-            if metadata.is_symlink() {
-                return Err(error(
-                    "upgrade_restore_authorization",
-                    "A restore target contains a link",
-                ));
+            match std::fs::symlink_metadata(ancestor) {
+                Ok(metadata) if metadata.is_symlink() => {
+                    return Err(error(
+                        "upgrade_restore_authorization",
+                        "A restore target contains a link",
+                    ));
+                }
+                Ok(_) => {}
+                Err(err) if is_legacy_migration && err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(SetupDiagnostic::io()),
             }
         }
         checked_owner(&item.backup, &journal.record.request.account.identity)?;
@@ -2586,6 +3092,21 @@ pub(crate) fn restore_programs_from_journal(
             ));
         }
         if digest(&item.target).ok().as_deref() != Some(&item.sha256) {
+            if is_legacy_migration {
+                if let Some(parent) = item.target.parent() {
+                    if !parent.exists() {
+                        std::fs::create_dir_all(parent).map_err(|_| SetupDiagnostic::io())?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(
+                                parent,
+                                std::fs::Permissions::from_mode(0o755),
+                            );
+                        }
+                    }
+                }
+            }
             restore_program(item)?;
         }
     }
@@ -2604,7 +3125,7 @@ pub(crate) fn restore_programs_from_journal(
                 "The Desktop recovery target changed",
             ));
         }
-        if desktop_installed_hash(&desktop.backup)? != desktop.sha256
+        if desktop_installed_hash_for_target(&desktop.backup, &desktop.target)? != desktop.sha256
             || desktop_directory_modes_hash(&desktop.backup)? != desktop.directory_modes_sha256
         {
             return Err(error(
@@ -2703,7 +3224,10 @@ fn restore_desktop(
         }
     }
     let _ = owner;
-    if desktop_installed_hash(&backup.target).ok().as_deref() == Some(&backup.sha256)
+    if desktop_installed_hash_for_target(&backup.target, &backup.target)
+        .ok()
+        .as_deref()
+        == Some(&backup.sha256)
         && desktop_directory_modes_hash(&backup.target).ok().as_deref()
             == Some(&backup.directory_modes_sha256)
     {
@@ -2712,11 +3236,11 @@ fn restore_desktop(
     #[cfg(unix)]
     {
         let temporary = parent.join(format!(
-            ".webcodex-desktop-restore-{}",
+            ".zxcz-desktop-restore-{}",
             uuid::Uuid::new_v4().simple()
         ));
         desktop_tree::copy(&backup.backup, &temporary)?;
-        if desktop_installed_hash(&temporary)? != backup.sha256
+        if desktop_installed_hash_for_target(&temporary, &backup.target)? != backup.sha256
             || desktop_directory_modes_hash(&temporary)? != backup.directory_modes_sha256
         {
             return Err(error(
@@ -2969,11 +3493,11 @@ async fn verify_published_provenance(candidate: &UpgradeCandidate) -> SetupResul
     // from the candidate's self-asserted manifest/checksum pair.
     let repo = if candidate
         .source_workflow_ref
-        .starts_with("yyjeqhc/webcodex/")
+        .starts_with("pudding240611/zxcz-runner/")
     {
-        "yyjeqhc/webcodex"
+        "pudding240611/zxcz-runner"
     } else {
-        "Xiiiing/webcodex"
+        "pudding240611/zxcz-code"
     };
     let platform = crate::unified_update::RuntimePlatform::ALL
         .into_iter()
@@ -3059,9 +3583,9 @@ mod tests {
             home: root.into(),
         };
         let binaries = RuntimeBinaries {
-            cli: root.join("webcodex"),
-            server: root.join("webcodex-server"),
-            runner: root.join("webcodex-runner"),
+            cli: root.join("zxcz"),
+            server: root.join("zxcz-server"),
+            runner: root.join("zxcz-runner"),
         };
         UpgradeJournal {
             installer_target: None,
@@ -3073,8 +3597,8 @@ mod tests {
                 source_sha: "a".repeat(40),
                 platform: "linux-x64".into(),
                 source_workflow_run_id: 1,
-                source_workflow_ref: "yyjeqhc/webcodex/.github/workflows/release-build.yml@main"
-                    .into(),
+                source_workflow_ref:
+                    "pudding240611/zxcz-runner/.github/workflows/release-build.yml@main".into(),
                 manifest_sha256: "b".repeat(64),
                 provenance_verified: true,
                 root: root.into(),
@@ -3110,6 +3634,7 @@ mod tests {
             rollback_from: None,
             replacement_started: false,
             snapshot_digest: None,
+            legacy_origin: None,
         }
     }
 
@@ -3176,10 +3701,10 @@ mod tests {
         let root = directory.path();
         let mut journal = fixture(root, Phase::SnapshotReady);
         journal.programs.push(ProgramBackup {
-            target: root.join("webcodex"),
-            backup: root.join("backup-webcodex"),
+            target: root.join("zxcz"),
+            backup: root.join("backup-zxcz"),
             sha256: "c".repeat(64),
-            name: "webcodex".into(),
+            name: "zxcz".into(),
         });
         let receipt = prepared_receipt(root, &journal);
         assert_eq!(receipt.environment_id, journal.record.environment_id);
@@ -3187,10 +3712,7 @@ mod tests {
             receipt.owner_identity,
             journal.record.request.account.identity
         );
-        assert_eq!(
-            receipt.targets.get("webcodex"),
-            Some(&root.join("webcodex"))
-        );
+        assert_eq!(receipt.targets.get("zxcz"), Some(&root.join("zxcz")));
         journal.operation_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(receipt, prepared_receipt(root, &journal));
     }
@@ -3306,7 +3828,7 @@ mod tests {
     fn linux_desktop_file_hash_is_stable_across_backup_and_restore_names() {
         use std::os::unix::fs::PermissionsExt;
         let directory = crate::test_tempdir().unwrap();
-        let target = directory.path().join("webcodex-desktop");
+        let target = directory.path().join("zxcz-desktop");
         let backup = directory.path().join("desktop");
         std::fs::write(&target, b"old executable").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3314,7 +3836,7 @@ mod tests {
         let sha256 = desktop_installed_hash(&target).unwrap();
         assert_eq!(
             sha256,
-            "073f8ba13f215f732747b6715da58a8d838a186f6a85d0d964a044bdd972f92e"
+            "6382c9e4bd54598d91fd4195bbc8a5e0f78972fb45da40ae73c3194ec453470c"
         );
         assert_eq!(desktop_installed_hash(&backup).unwrap(), sha256);
         std::fs::write(&target, b"new executable").unwrap();
@@ -3331,6 +3853,235 @@ mod tests {
         .unwrap();
         assert_eq!(desktop_installed_hash(&target).unwrap(), sha256);
         assert_eq!(std::fs::read(&target).unwrap(), b"old executable");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_legacy_desktop_file_hash_is_stable_across_prepare_freeze_and_restore() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory
+            .path()
+            .join(zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY);
+        let backup = directory.path().join("desktop");
+        std::fs::write(&target, b"legacy desktop executable").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        desktop_tree::copy(&target, &backup).unwrap();
+
+        let sha256 = desktop_installed_hash_for_target(&target, &target).unwrap();
+        assert_ne!(
+            sha256,
+            "6382c9e4bd54598d91fd4195bbc8a5e0f78972fb45da40ae73c3194ec453470c"
+        );
+        assert_eq!(
+            desktop_installed_hash_for_target(&backup, &target).unwrap(),
+            sha256
+        );
+        assert_eq!(
+            desktop_installed_hash_for_target(
+                &backup,
+                Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN)
+            )
+            .unwrap(),
+            sha256
+        );
+        // Hashing with a mismatched target name would produce a different digest when
+        // target is the fixed legacy desktop path; verify restore_desktop succeeds with
+        // the original legacy target name.
+        std::fs::write(&target, b"new canonical executable").unwrap();
+        restore_desktop(
+            &DesktopBackup {
+                target: target.clone(),
+                backup,
+                sha256: sha256.clone(),
+                directory_modes_sha256: desktop_directory_modes_hash(&target).unwrap(),
+            },
+            "legacy-file-fixture",
+            "1000",
+        )
+        .unwrap();
+        assert_eq!(
+            desktop_installed_hash_for_target(&target, &target).unwrap(),
+            sha256
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"legacy desktop executable"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_half_migrated_canonical_exact_brand_does_not_touch_legacy_socket_and_reinstalls_legacy(
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = EnvironmentStore::open(dir.path().join("env")).unwrap();
+        let unit_dir = dir.path().join("systemd");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).unwrap();
+        let fake_server = fake_bin.join("zxcz-server");
+        let fake_legacy_server =
+            fake_bin.join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[1]);
+        std::fs::write(&fake_server, b"#!/bin/sh\n").unwrap();
+        std::fs::write(&fake_legacy_server, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&fake_server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&fake_legacy_server, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+
+        let legacy_socket_name = zxcz_core::legacy_compat::LEGACY_SERVER_SOCKETS[1];
+        let legacy_service_name = zxcz_core::legacy_compat::LEGACY_SERVER_UNITS[1];
+        let canonical_service_path = unit_dir.join("zxcz.service");
+        let legacy_socket_path = unit_dir.join(legacy_socket_name);
+        let legacy_service_path = unit_dir.join(legacy_service_name);
+
+        let systemctl = fake_bin.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                   *show*)\n\
+                     unit=\"\"\n\
+                     for arg in \"$@\"; do\n\
+                       case \"$arg\" in\n\
+                         *.service|*.socket) unit=\"$arg\" ;;\n\
+                       esac\n\
+                     done\n\
+                     path=\"{}/$unit\"\n\
+                     if [ -n \"$unit\" ] && [ -f \"$path\" ]; then\n\
+                       echo \"LoadState=loaded\"\n\
+                       echo \"ActiveState=inactive\"\n\
+                       echo \"UnitFileState=disabled\"\n\
+                       echo \"FragmentPath=$path\"\n\
+                     else\n\
+                       echo \"LoadState=not-found\"\n\
+                       echo \"ActiveState=inactive\"\n\
+                       echo \"UnitFileState=\"\n\
+                       echo \"FragmentPath=\"\n\
+                     fi\n\
+                     exit 0\n\
+                     ;;\n\
+                   *) exit 0 ;;\n\
+                 esac\n",
+                unit_dir.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let _guard = crate::service::set_test_systemd_overrides(
+            Some(systemctl.clone()),
+            Some(unit_dir.clone()),
+        );
+        let account = crate::current_account().expect("current account");
+        let canonical_spec = ServiceSpec {
+            scope: crate::service::ServiceScope::System,
+            id: "zxcz".into(),
+            component: Component::Server,
+            program: fake_server.clone(),
+            args: vec![],
+            working_directory: dir.path().to_path_buf(),
+            account: ServiceAccount::SystemUser {
+                name: account.name.clone(),
+                group: None,
+                home: Some(account.home.clone()),
+                expected_identity: account.identity.clone(),
+            },
+            config_identity: "server:mig".into(),
+            env_file: None,
+            environment: std::collections::BTreeMap::new(),
+            linux_socket: Some(crate::service::LinuxSocketSpec {
+                listen: "127.0.0.1:18081".into(),
+            }),
+            exact_brand: false,
+        };
+        let mut old_spec = canonical_spec.clone();
+        old_spec.id = zxcz_core::legacy_compat::LEGACY_SERVICE_NAME.into();
+        old_spec.program = fake_legacy_server.clone();
+
+        let canonical_unit_body =
+            ServiceManager::render_unit_for_test(&canonical_spec.clone().with_exact_brand())
+                .expect("render canonical unit");
+        let legacy_socket_body =
+            ServiceManager::render_socket_for_test(&old_spec).expect("render legacy socket");
+        std::fs::write(&canonical_service_path, &canonical_unit_body).unwrap();
+        std::fs::write(&legacy_socket_path, &legacy_socket_body).unwrap();
+
+        let legacy_record = crate::EnvironmentRecord {
+            schema_version: 1,
+            environment_id: "server:mig".into(),
+            configured: true,
+            username: Some(account.name.clone()),
+            runner_client_id: None,
+            projects: Vec::new(),
+            request: crate::SetupRequest {
+                mode: crate::EnvironmentMode::Create {
+                    listen: "127.0.0.1:18081".into(),
+                },
+                account: account.clone(),
+                service_scope: crate::service::ServiceScope::System,
+                binaries: RuntimeBinaries {
+                    cli: fake_bin.join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[0]),
+                    server: fake_legacy_server,
+                    runner: fake_bin.join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]),
+                },
+                server_url: "http://127.0.0.1:18081".into(),
+                project: None,
+                runner: None,
+                runner_display_name: None,
+            },
+        };
+        let mut migrated_record = legacy_record.clone();
+        migrated_record.request.binaries = RuntimeBinaries {
+            cli: fake_bin.join("zxcz"),
+            server: fake_server,
+            runner: fake_bin.join("zxcz-runner"),
+        };
+
+        // Pass 1: clean half-migrated canonical zxcz.service and half-migrated legacy webcodex.socket,
+        // then reinstall full legacy webcodex.service + webcodex.socket.
+        rollback_cleanup_canonical_and_prepare_legacy(
+            &store,
+            &legacy_record,
+            &migrated_record,
+            &[canonical_spec.clone()],
+            &[old_spec.clone()],
+        )
+        .await
+        .expect("cleanup half-migrated canonical and legacy");
+        assert!(!canonical_service_path.exists());
+        assert!(!legacy_socket_path.exists());
+
+        rollback_reinstall_missing_legacy_services(&store, &legacy_record, &[old_spec.clone()])
+            .await
+            .expect("reinstall legacy service + socket");
+        assert!(legacy_service_path.exists());
+        assert!(legacy_socket_path.exists());
+        let restored_service = std::fs::read_to_string(&legacy_service_path).unwrap();
+        let restored_socket = std::fs::read_to_string(&legacy_socket_path).unwrap();
+        assert!(restored_service.contains(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX));
+        assert!(restored_socket.contains(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX));
+        assert!(restored_socket.contains(zxcz_core::legacy_compat::LEGACY_HTTP_FD_NAME));
+
+        // Pass 2: verify idempotent retry succeeds cleanly.
+        rollback_cleanup_canonical_and_prepare_legacy(
+            &store,
+            &legacy_record,
+            &migrated_record,
+            &[canonical_spec],
+            &[old_spec.clone()],
+        )
+        .await
+        .expect("idempotent retry cleanup");
+        rollback_reinstall_missing_legacy_services(&store, &legacy_record, &[old_spec])
+            .await
+            .expect("idempotent retry reinstall");
+        assert!(legacy_service_path.exists());
+        assert!(legacy_socket_path.exists());
     }
 
     #[test]

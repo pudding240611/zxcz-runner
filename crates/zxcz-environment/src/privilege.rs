@@ -192,6 +192,15 @@ fn apply(
         ServiceOperation::Restart => ServiceManager::restart(spec).map_err(service_error),
         ServiceOperation::Uninstall => {
             let status = ServiceManager::inspect_for_control(spec).map_err(service_error)?;
+            #[cfg(target_os = "linux")]
+            if status.ownership == service::Ownership::Absent {
+                return Err(SetupDiagnostic::new(
+                    "service_stop_required",
+                    "Confirm the owned service is stopped before uninstalling",
+                    "Stop this component explicitly, then retry",
+                ));
+            }
+            #[cfg(not(target_os = "linux"))]
             if status.running != Some(false) || status.ownership != service::Ownership::Owned {
                 return Err(SetupDiagnostic::new(
                     "service_stop_required",
@@ -363,10 +372,19 @@ fn verify_requester(file: &std::fs::File, request: &ServiceRequest) -> SetupResu
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    if !matches!(
+    let is_canonical = matches!(
         name,
         "zxcz" | "zxcz.exe" | "zxcz-server" | "zxcz-server.exe" | "zxcz-runner" | "zxcz-runner.exe"
-    ) {
+    );
+    let is_allowed_legacy = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES.contains(&name)
+        && (request.operation != ServiceOperation::Install
+            || matches!(
+                request.spec.program.parent(),
+                Some(p)
+                    if p == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR)
+                        || p == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR)
+            ));
+    if !is_canonical && !is_allowed_legacy {
         return Err(SetupDiagnostic::new(
             "service_program",
             "The service must use an installed zxcz runtime",
@@ -403,6 +421,10 @@ fn elevation_required() -> SetupDiagnostic {
 }
 
 fn elevated() -> SetupResultValue<bool> {
+    #[cfg(all(test, target_os = "linux"))]
+    if crate::service::has_test_system_unit_dir_override() {
+        return Ok(true);
+    }
     #[cfg(unix)]
     {
         Ok(unsafe { libc::geteuid() } == 0)
@@ -510,6 +532,7 @@ mod tests {
             env_file: None,
             environment: BTreeMap::new(),
             linux_socket: None,
+            exact_brand: false,
         }
     }
 
@@ -540,7 +563,12 @@ mod tests {
             });
         }
 
-        for rejected in ["webcodex", "webcodex-server", "webcodex-runner", "sh"] {
+        for rejected in [
+            zxcz_core::legacy_compat::LEGACY_SERVICE_NAME,
+            "legacy-server",
+            "legacy-runner",
+            "sh",
+        ] {
             let req = ServiceRequest {
                 spec: test_spec(&format!("/opt/zxcz/{rejected}"), &requester),
                 operation: ServiceOperation::Install,
@@ -549,6 +577,110 @@ mod tests {
             };
             let err = verify_requester(&file, &req).unwrap_err();
             assert_eq!(err.code, "service_program", "expected {rejected} rejected");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn apply_uninstall_removes_stopped_orphaned_legacy_socket_and_rejects_transitional_states() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let unit_dir = dir.path().join("systemd-user");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).unwrap();
+        let state_file = dir.path().join("active-state");
+        let legacy_socket_name = zxcz_core::legacy_compat::LEGACY_SERVER_SOCKETS[1];
+        let legacy_service_id = zxcz_core::legacy_compat::LEGACY_SERVICE_NAME;
+        let system_socket_path = unit_dir.join(legacy_socket_name);
+        let systemctl = fake_bin.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                   *show*{legacy_socket_name}*)\n\
+                     state=$(cat '{}')\n\
+                     echo \"LoadState=loaded\"\n\
+                     echo \"ActiveState=$state\"\n\
+                     echo \"UnitFileState=disabled\"\n\
+                     echo \"FragmentPath={}\"\n\
+                     exit 0\n\
+                     ;;\n\
+                   *show*)\n\
+                     echo \"LoadState=not-found\"\n\
+                     echo \"ActiveState=inactive\"\n\
+                     echo \"UnitFileState=\"\n\
+                     echo \"FragmentPath=\"\n\
+                     exit 0\n\
+                     ;;\n\
+                   *) exit 0 ;;\n\
+                 esac\n",
+                state_file.display(),
+                system_socket_path.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let requester = crate::current_account().expect("current account");
+        let mut spec = test_spec("/usr/lib/zxcz/zxcz-runtime/zxcz-server", &requester);
+        spec.id = "zxcz".into();
+        spec.component = Component::Server;
+        spec.scope = ServiceScope::System;
+        spec.linux_socket = Some(crate::service::LinuxSocketSpec {
+            listen: "127.0.0.1:18080".into(),
+        });
+
+        let identity_hex: String = spec
+            .config_identity
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let socket_body = format!(
+            "# {} managed v1 component=server identity={identity_hex}\n\
+             [Unit]\n\
+             Description={} HTTP Socket\n\n\
+             [Socket]\n\
+             ListenStream=127.0.0.1:18080\n\
+             Service={legacy_service_id}.service\n\
+             FileDescriptorName={}\n\n\
+             [Install]\n\
+             WantedBy=sockets.target\n",
+            zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+            zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+            zxcz_core::legacy_compat::LEGACY_HTTP_FD_NAME,
+        );
+
+        let _guard = crate::service::set_test_systemd_overrides(
+            Some(systemctl.clone()),
+            Some(unit_dir.clone()),
+        );
+        std::fs::write(&system_socket_path, &socket_body).unwrap();
+
+        for busy_state in ["active", "activating", "deactivating", "reloading"] {
+            std::fs::write(&state_file, busy_state).unwrap();
+            let err = ServiceManager::uninstall(&spec)
+                .map_err(service_error)
+                .expect_err(&format!("expected {busy_state} to fail with busy"));
+            assert_eq!(err.code, "service_busy", "state={busy_state}");
+            assert!(
+                system_socket_path.exists(),
+                "orphan socket must remain when state={busy_state}"
+            );
+        }
+
+        for stopped_state in ["inactive", "failed"] {
+            std::fs::write(&system_socket_path, &socket_body).unwrap();
+            std::fs::write(&state_file, stopped_state).unwrap();
+            ServiceManager::uninstall(&spec)
+                .map_err(service_error)
+                .unwrap_or_else(|e| panic!("expected {stopped_state} uninstall to succeed: {e:?}"));
+            assert!(
+                !system_socket_path.exists(),
+                "orphan socket must be removed when state={stopped_state}"
+            );
         }
     }
 }

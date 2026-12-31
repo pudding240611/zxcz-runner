@@ -10,7 +10,7 @@ fn addition_store(url: &str) -> (tempfile::TempDir, EnvironmentStore, PathBuf) {
     std::fs::create_dir_all(&authorized).unwrap();
     let project = project.canonicalize().unwrap();
     let authorized = authorized.canonicalize().unwrap();
-    atomic_private_write(&store.root().join("webcodex-user-token"), b"wc_pat_alice").unwrap();
+    atomic_private_write(&store.root().join("zxcz-user-token"), b"wc_pat_alice").unwrap();
     let mut environment = record(url.into(), Some(project.clone()), EnvironmentMode::Join);
     environment.request.account.identity = "fixture-user-id".into();
     environment.username = Some("alice".into());

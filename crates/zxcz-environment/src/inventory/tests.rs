@@ -34,9 +34,9 @@ fn fixture(local_server: bool, runner: bool) -> (tempfile::TempDir, EnvironmentR
                 home: temp.path().to_path_buf(),
             },
             binaries: RuntimeBinaries {
-                cli: root.join("webcodex"),
-                server: root.join("webcodex-server"),
-                runner: root.join("webcodex-runner"),
+                cli: root.join("zxcz"),
+                server: root.join("zxcz-server"),
+                runner: root.join("zxcz-runner"),
             },
         },
     };
@@ -108,7 +108,7 @@ fn known_mixed_configs_project_custom_locations_and_never_secret_values() {
     let custom_trace = temp.path().join("custom-trace");
     let custom_registry = temp.path().join("custom-registry");
     private_file(
-        &root.join("server/webcodex.env"),
+        &root.join("server/zxcz.env"),
         format!(
             "ZXCZ_DATA='{}'\nZXCZ_TOOL_REQUEST_TRACE_DIR={}\nZXCZ_TOKEN=wc_boot_PRIVATE_CANARY\n",
             custom_data.display(),
@@ -117,7 +117,7 @@ fn known_mixed_configs_project_custom_locations_and_never_secret_values() {
         .as_bytes(),
     );
     private_file(&root.join("runner.toml"), format!("server_url='http://127.0.0.1:8080'\nclient_id='runner-original'\nowner='alice'\nproject_registry_dir='{}'\ntoken='wc_agent_PRIVATE_CANARY'\n", custom_registry.display()).as_bytes());
-    private_file(&root.join("webcodex-user-token"), b"wc_pat_PRIVATE_CANARY");
+    private_file(&root.join("zxcz-user-token"), b"wc_pat_PRIVATE_CANARY");
     private_file(
         &root.join("enrollment-recovery.json"),
         b"PRIVATE_CANARY_RECOVERY",
@@ -147,10 +147,10 @@ fn duplicates_relative_paths_and_malformed_config_are_not_guessed() {
     let temp = crate::test_tempdir().unwrap();
     let root = temp.path().join("server");
     private_file(
-        &root.join("webcodex.env"),
+        &root.join("zxcz.env"),
         b"export ZXCZ_DATA='relative data'\n",
     );
-    let observed = inspect_server_locations(&root.join("webcodex.env"), Some(&root));
+    let observed = inspect_server_locations(&root.join("zxcz.env"), Some(&root));
     assert_eq!(
         observed.data.configured_path,
         Some(PathBuf::from("relative data"))
@@ -160,26 +160,23 @@ fn duplicates_relative_paths_and_malformed_config_are_not_guessed() {
         Some(PathBuf::from("relative data/tool-request-traces"))
     );
     assert_eq!(observed.data.status, PathStatus::Missing);
-    private_file(&root.join("webcodex.env"), b"ZXCZ_DATA=../outside-data\n");
-    let parent_relative = inspect_server_locations(&root.join("webcodex.env"), Some(&root));
+    private_file(&root.join("zxcz.env"), b"ZXCZ_DATA=../outside-data\n");
+    let parent_relative = inspect_server_locations(&root.join("zxcz.env"), Some(&root));
     assert_eq!(parent_relative.data.status, PathStatus::Unconfirmed);
     assert_eq!(
         parent_relative.data.configured_path,
         Some(PathBuf::from("../outside-data"))
     );
     assert!(parent_relative.data.directory_to_open.is_none());
-    private_file(
-        &root.join("webcodex.env"),
-        b"ZXCZ_DATA=one\nZXCZ_DATA=two\n",
-    );
+    private_file(&root.join("zxcz.env"), b"ZXCZ_DATA=one\nZXCZ_DATA=two\n");
     assert_eq!(
-        inspect_server_locations(&root.join("webcodex.env"), Some(&root))
+        inspect_server_locations(&root.join("zxcz.env"), Some(&root))
             .data
             .status,
         PathStatus::Unconfirmed
     );
-    private_file(&root.join("webcodex.env"), b"private canary malformed\n");
-    let result = inspect_server_locations(&root.join("webcodex.env"), Some(&root));
+    private_file(&root.join("zxcz.env"), b"private canary malformed\n");
+    let result = inspect_server_locations(&root.join("zxcz.env"), Some(&root));
     assert_eq!(result.data.status, PathStatus::Invalid);
     assert!(result.data.configured_path.is_none());
 }
@@ -255,7 +252,7 @@ fn revision_changes_with_projected_configuration_but_not_time() {
     let (temp, _) = fixture(true, false);
     let root = temp.path().join("environment");
     private_file(
-        &root.join("server/webcodex.env"),
+        &root.join("server/zxcz.env"),
         b"ZXCZ_DATA=./first\nZXCZ_TOKEN=wc_boot_unchanged\n",
     );
     let mut before = inspect_environment_paths(&root, None);
@@ -264,7 +261,7 @@ fn revision_changes_with_projected_configuration_but_not_time() {
     recompute_revision(&mut before);
     assert_eq!(before.revision, revision);
     private_file(
-        &root.join("server/webcodex.env"),
+        &root.join("server/zxcz.env"),
         b"ZXCZ_DATA=./second\nZXCZ_TOKEN=wc_boot_unchanged\n",
     );
     assert_ne!(inspect_environment_paths(&root, None).revision, revision);
@@ -278,7 +275,7 @@ fn secret_like_path_values_are_suppressed_and_inventory_is_bounded() {
     let (temp, _) = fixture(true, false);
     let root = temp.path().join("environment");
     private_file(
-        &root.join("server/webcodex.env"),
+        &root.join("server/zxcz.env"),
         b"ZXCZ_DATA=/tmp/wc_pat_PRIVATE_CANARY\n",
     );
     let inventory = inspect_environment_paths(&root, None);
@@ -448,7 +445,7 @@ fn service_log_references_use_saved_exact_units_and_scope_without_probing() {
         .as_ref()
         .unwrap();
     assert_eq!(server.kind, LogSourceKind::SystemdJournal);
-    assert_eq!(server.unit_name.as_deref(), Some("webcodex.service"));
+    assert_eq!(server.unit_name.as_deref(), Some("zxcz.service"));
     assert_eq!(
         server.service_scope,
         Some(crate::service::ServiceScope::User)
@@ -459,7 +456,7 @@ fn service_log_references_use_saved_exact_units_and_scope_without_probing() {
         .unwrap();
     assert_eq!(
         runner.unit_name.as_deref(),
-        Some("webcodex-runner-1000.service")
+        Some("zxcz-runner-1000.service")
     );
     assert!(!temp.path().join("environment/setup.lock").exists());
 }
@@ -542,7 +539,7 @@ fn absent_runner_registry_key_uses_the_startup_default_not_the_environment_root(
 #[test]
 fn unknown_server_working_directory_preserves_relative_keys_without_inventing_locations() {
     let temp = crate::test_tempdir().unwrap();
-    let config = temp.path().join("server/webcodex.env");
+    let config = temp.path().join("server/zxcz.env");
     private_file(&config, b"ZXCZ_DATA=relative-data\n");
     let mut inventory = empty_environment_inventory();
     append_server_configuration_paths(&mut inventory, &config, None);

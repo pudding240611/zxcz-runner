@@ -1,6 +1,6 @@
 //! Typed Runner-side validation bridge contract.
 //!
-//! Shared by the server runtime and `webcodex-runner`. This module intentionally
+//! Shared by the server runtime and `zxcz-runner`. This module intentionally
 //! carries only declarative, project-relative validation requests — never
 //! arbitrary shell command strings, absolute project roots, or raw tool JSON
 //! bodies. Adapter ids resolve on the agent; the agent builds argv, executes,
@@ -12,7 +12,7 @@ use serde_json::Value;
 /// Wire protocol version for request/response envelopes.
 pub const VALIDATION_BRIDGE_PROTOCOL_VERSION: u32 = 1;
 /// Result envelope format id (versioned independently of request fields).
-pub const VALIDATION_BRIDGE_RESULT_FORMAT: &str = "webcodex.validation_bridge_result.v1";
+pub const VALIDATION_BRIDGE_RESULT_FORMAT: &str = "zxcz.validation_bridge_result.v1";
 /// Agent request kind for the validation bridge (never falls through to shell).
 pub const AGENT_VALIDATION_REQUEST_KIND: &str = "validation";
 
@@ -209,7 +209,7 @@ impl ValidationBridgeResultEnvelope {
 
     pub fn to_stdout_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| {
-            r#"{"format":"webcodex.validation_bridge_result.v1","success":false,"error":{"code":"protocol_error","message":"failed to serialize result"}}"#
+            r#"{"format":"zxcz.validation_bridge_result.v1","success":false,"error":{"code":"protocol_error","message":"failed to serialize result"}}"#
                 .to_string()
         })
     }

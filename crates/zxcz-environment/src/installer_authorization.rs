@@ -22,13 +22,11 @@ fn diagnostic(code: &str, message: &str) -> SetupDiagnostic {
 pub(crate) fn system_directory() -> SetupResultValue<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        Ok(PathBuf::from("/var/lib/webcodex-installer"))
+        Ok(PathBuf::from("/var/lib/zxcz-installer"))
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(PathBuf::from(
-            "/Library/Application Support/WebCodexInstaller",
-        ))
+        Ok(PathBuf::from("/Library/Application Support/zxczInstaller"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -48,23 +46,160 @@ fn require_system_installer() -> SetupResultValue<()> {
 }
 
 pub(crate) fn system_runtime_directory() -> SetupResultValue<PathBuf> {
+    system_runtime_directory_for_brand(crate::unified_update::InstalledPackageBrand::Canonical)
+}
+
+pub(crate) fn system_runtime_directory_for_brand(
+    brand: crate::unified_update::InstalledPackageBrand,
+) -> SetupResultValue<PathBuf> {
+    match brand {
+        crate::unified_update::InstalledPackageBrand::Canonical => {
+            #[cfg(target_os = "linux")]
+            {
+                Ok(PathBuf::from("/usr/lib/zxcz/zxcz-runtime"))
+            }
+            #[cfg(target_os = "macos")]
+            {
+                Ok(PathBuf::from("/Library/Application Support/zxcz/runtime"))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                Err(diagnostic(
+                    "installer_authority",
+                    "A system package target is unavailable on this platform",
+                ))
+            }
+        }
+        crate::unified_update::InstalledPackageBrand::Legacy => {
+            #[cfg(target_os = "linux")]
+            {
+                Ok(PathBuf::from(
+                    zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR,
+                ))
+            }
+            #[cfg(target_os = "macos")]
+            {
+                Ok(PathBuf::from(
+                    zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR,
+                ))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                Err(diagnostic(
+                    "installer_authority",
+                    "A system package target is unavailable on this platform",
+                ))
+            }
+        }
+    }
+}
+
+pub(crate) fn system_runtime_directory_for_receipt(
+    receipt: &PreparedInstallationReceipt,
+) -> SetupResultValue<(PathBuf, crate::unified_update::InstalledPackageBrand)> {
+    for brand in [
+        crate::unified_update::InstalledPackageBrand::Canonical,
+        crate::unified_update::InstalledPackageBrand::Legacy,
+    ] {
+        let Ok(dir) = system_runtime_directory_for_brand(brand) else {
+            continue;
+        };
+        let Ok(canonical_dir) = dir.canonicalize() else {
+            continue;
+        };
+        if !receipt.targets.is_empty()
+            && receipt
+                .targets
+                .values()
+                .all(|target| target.parent() == Some(canonical_dir.as_path()))
+        {
+            return Ok((dir, brand));
+        }
+    }
+    Err(diagnostic(
+        "installer_targets",
+        "The package destinations do not match a managed system runtime",
+    ))
+}
+
+/// Verify targets for an already-authorized receipt during or after package
+/// replacement. When a legacy system runtime directory has been removed by the
+/// new canonical package, verify against the fixed legacy paths (and confirm
+/// every surviving ancestor is non-symlink) without failing on `NotFound`.
+pub(crate) fn verify_authorized_receipt_targets(
+    receipt: &PreparedInstallationReceipt,
+) -> SetupResultValue<()> {
+    if let Ok((runtime_dir, _)) = system_runtime_directory_for_receipt(receipt) {
+        return verify_installer_targets(receipt, &runtime_dir);
+    }
+    let Ok(legacy_dir) =
+        system_runtime_directory_for_brand(crate::unified_update::InstalledPackageBrand::Legacy)
+    else {
+        return Err(diagnostic(
+            "installer_targets",
+            "The package destinations do not match a managed system runtime",
+        ));
+    };
+    if receipt.targets.len() != 3 {
+        return Err(diagnostic(
+            "installer_targets",
+            "The package destinations do not match the prepared runtime",
+        ));
+    }
+    for ancestor in legacy_dir.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(diagnostic(
+                    "installer_targets",
+                    "The previous runtime directory contains an unsafe symlink ancestor",
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(diagnostic(
+                    "installer_targets",
+                    "The previous runtime directory is unavailable",
+                ));
+            }
+        }
+    }
+    let canonical_keys = ["zxcz", "zxcz-server", "zxcz-runner"];
+    let legacy_names = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES;
+    let matches_with_keys = |keys: [&str; 3]| {
+        keys.iter().zip(legacy_names.iter()).all(|(key, bin_name)| {
+            let expected = legacy_dir.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
+            receipt.targets.get(*key) == Some(&expected)
+        })
+    };
+    if !matches_with_keys(canonical_keys) && !matches_with_keys(legacy_names) {
+        return Err(diagnostic(
+            "installer_targets",
+            "The package destinations do not match the prepared runtime",
+        ));
+    }
     #[cfg(target_os = "linux")]
-    {
-        Ok(PathBuf::from("/usr/lib/webcodex/webcodex-runtime"))
-    }
+    let expected_desktop = Some(PathBuf::from(
+        zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN,
+    ));
     #[cfg(target_os = "macos")]
-    {
-        Ok(PathBuf::from(
-            "/Library/Application Support/WebCodex/runtime",
-        ))
-    }
+    let expected_desktop = Some(PathBuf::from(
+        zxcz_core::legacy_compat::LEGACY_MACOS_DESKTOP_APP,
+    ));
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        Err(diagnostic(
-            "installer_authority",
-            "A system package target is unavailable on this platform",
-        ))
+    let expected_desktop: Option<PathBuf> = None;
+    let expected_desktop = if receipt.package_flavor.is_full() {
+        expected_desktop
+    } else {
+        None
+    };
+    if receipt.desktop_target != expected_desktop {
+        return Err(diagnostic(
+            "installer_targets",
+            "The Desktop destination does not match the prepared runtime",
+        ));
     }
+    Ok(())
 }
 
 /// Match package destinations to the user's original executable locations.
@@ -85,21 +220,68 @@ pub fn verify_installer_targets(
             "The previous runtime directory is unavailable",
         )
     })?;
-    for name in ["webcodex", "webcodex-server", "webcodex-runner"] {
-        let expected = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        if receipt.targets.get(name) != Some(&expected) {
+    if receipt.targets.len() != 3 {
+        return Err(diagnostic(
+            "installer_targets",
+            "The package destinations do not match the prepared runtime",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    let is_legacy_system_dir =
+        directory == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR);
+    #[cfg(target_os = "macos")]
+    let is_legacy_system_dir =
+        directory == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let is_legacy_system_dir = false;
+
+    let canonical_keys = ["zxcz", "zxcz-server", "zxcz-runner"];
+    if is_legacy_system_dir {
+        let legacy_names = zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES;
+        let matches_with_keys = |keys: [&str; 3]| {
+            keys.iter().zip(legacy_names.iter()).all(|(key, bin_name)| {
+                let expected =
+                    directory.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
+                receipt.targets.get(*key) == Some(&expected)
+            })
+        };
+        if !matches_with_keys(canonical_keys) && !matches_with_keys(legacy_names) {
             return Err(diagnostic(
                 "installer_targets",
                 "The package destinations do not match the prepared runtime",
             ));
         }
+    } else {
+        for name in canonical_keys {
+            let expected = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            if receipt.targets.get(name) != Some(&expected) {
+                return Err(diagnostic(
+                    "installer_targets",
+                    "The package destinations do not match the prepared runtime",
+                ));
+            }
+        }
     }
     #[cfg(target_os = "linux")]
-    let desktop = (directory == Path::new("/usr/lib/webcodex/webcodex-runtime"))
-        .then(|| PathBuf::from("/usr/lib/webcodex/webcodex-desktop"));
+    let desktop = if directory == Path::new("/usr/lib/zxcz/zxcz-runtime") {
+        Some(PathBuf::from("/usr/lib/zxcz/zxcz-desktop"))
+    } else if directory == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR) {
+        Some(PathBuf::from(
+            zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN,
+        ))
+    } else {
+        None
+    };
     #[cfg(target_os = "macos")]
-    let desktop = (directory == Path::new("/Library/Application Support/WebCodex/runtime"))
-        .then(|| PathBuf::from("/Applications/WebCodex Desktop.app"));
+    let desktop = if directory == Path::new("/Library/Application Support/zxcz/runtime") {
+        Some(PathBuf::from("/Applications/zxcz Desktop.app"))
+    } else if directory == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR) {
+        Some(PathBuf::from(
+            zxcz_core::legacy_compat::LEGACY_MACOS_DESKTOP_APP,
+        ))
+    } else {
+        None
+    };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let desktop: Option<PathBuf> = None;
     if receipt.package_flavor == crate::unified_update::PackageFlavor::Runtime {
@@ -154,7 +336,8 @@ pub async fn authorize_prepared_installation_for_target(
     if expected.is_some() {
         verify_installer_package_target(&receipt, expected)?;
     }
-    verify_installer_targets(&receipt, &system_runtime_directory()?)?;
+    let (runtime_dir, _) = system_runtime_directory_for_receipt(&receipt)?;
+    verify_installer_targets(&receipt, &runtime_dir)?;
     let store = EnvironmentStore::open(system_directory()?)?;
     let _lock = store.lock()?;
     let authorization = Authorization {
@@ -208,7 +391,7 @@ pub(crate) fn load_authorized_upgrade(
             "The installer authorization is invalid",
         ));
     }
-    verify_installer_targets(&authorization.receipt, &system_runtime_directory()?)?;
+    verify_authorized_receipt_targets(&authorization.receipt)?;
     if authorization.frozen.installer_target != authorization.receipt.installer_target
         || authorization.frozen.package_flavor != authorization.receipt.package_flavor
         || authorization.frozen.root != authorization.receipt.environment_dir
@@ -285,7 +468,7 @@ pub async fn verify_installer_authorization(
             "The original user's prepared operation changed after authorization",
         ));
     }
-    verify_installer_targets(&receipt, &system_runtime_directory()?)?;
+    verify_authorized_receipt_targets(&receipt)?;
     Ok(receipt)
 }
 
@@ -348,7 +531,7 @@ mod tests {
             environment_dir: root.join("environment"),
             owner_identity: "123".into(),
             manifest_sha256: "a".repeat(64),
-            targets: ["webcodex", "webcodex-server", "webcodex-runner"]
+            targets: ["zxcz", "zxcz-server", "zxcz-runner"]
                 .into_iter()
                 .map(|name| {
                     (
@@ -381,9 +564,14 @@ mod tests {
             manifest_sha256: receipt.manifest_sha256.clone(),
             record_fingerprint: "a".repeat(64),
             candidate_fingerprint: "b".repeat(64),
-            installed_cli: receipt.targets["webcodex"].clone(),
+            installed_cli: receipt.targets["zxcz"].clone(),
             candidate_cli_sha256: "c".repeat(64),
-            backup_cli: receipt.environment_dir.join("backup-webcodex"),
+            backup_cli: receipt.environment_dir.join("backup-zxcz"),
+            migrated_binaries: None,
+            migrated_desktop: None,
+            migrated_services: Vec::new(),
+            migrated_all_services: Vec::new(),
+            migrated_record_fingerprint: None,
         }
     }
 
@@ -418,7 +606,7 @@ mod tests {
         );
         changed
             .targets
-            .insert("webcodex-server".into(), root.join("unrelated-program"));
+            .insert("zxcz-server".into(), root.join("unrelated-program"));
         assert_eq!(
             verify_installer_targets(&changed, &root).unwrap_err().code,
             "installer_targets"
@@ -481,9 +669,9 @@ mod runtime_target_tests {
             owner_identity: "1000".into(),
             manifest_sha256: "a".repeat(64),
             targets: [
-                ("webcodex", directory.join("webcodex")),
-                ("webcodex-server", directory.join("webcodex-server")),
-                ("webcodex-runner", directory.join("webcodex-runner")),
+                ("zxcz", directory.join("zxcz")),
+                ("zxcz-server", directory.join("zxcz-server")),
+                ("zxcz-runner", directory.join("zxcz-runner")),
             ]
             .into_iter()
             .map(|(n, p)| (n.into(), p))
@@ -513,7 +701,7 @@ mod runtime_target_tests {
         assert!(verify_installer_targets(&receipt, directory).is_err());
         receipt.package_flavor = PackageFlavor::Full;
         receipt.schema_version = 1;
-        receipt.desktop_target = Some(directory.parent().unwrap().join("webcodex-desktop"));
+        receipt.desktop_target = Some(directory.parent().unwrap().join("zxcz-desktop"));
         verify_installer_package_target(&receipt, None).unwrap();
         let wire = serde_json::to_string(&receipt).unwrap();
         assert!(!wire.contains("package_flavor"));

@@ -1150,10 +1150,10 @@ mod tests {
     fn repo(name: &str) -> tempfile::TempDir {
         let temp = tempfile::Builder::new().prefix(name).tempdir().unwrap();
         git(temp.path(), &["init", "-q"]);
-        git(temp.path(), &["config", "user.name", "WebCodex Test"]);
+        git(temp.path(), &["config", "user.name", "zxcz Test"]);
         git(
             temp.path(),
-            &["config", "user.email", "webcodex@example.invalid"],
+            &["config", "user.email", "zxcz@example.invalid"],
         );
         std::fs::write(temp.path().join("Cargo.toml"), "[package]\nname='demo'\n").unwrap();
         std::fs::write(temp.path().join("AGENTS.md"), "root rules\n").unwrap();

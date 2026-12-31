@@ -115,9 +115,9 @@ fn collect_with(
         linger_enabled: linger(record),
         components: Vec::new(),
         profiles_truncated: false,
-        user_credential_file: match crate::read_secret(&store.root().join("webcodex-user-token")) {
+        user_credential_file: match crate::read_secret(&store.root().join("zxcz-user-token")) {
             Ok(value) if !value.expose().is_empty() => "configured",
-            _ if !store.root().join("webcodex-user-token").exists() => "missing",
+            _ if !store.root().join("zxcz-user-token").exists() => "missing",
             _ => "unreadable_or_empty",
         }
         .into(),
@@ -258,6 +258,7 @@ mod tests {
             env_file: None,
             environment: Default::default(),
             linux_socket: None,
+            exact_brand: false,
         }
     }
 

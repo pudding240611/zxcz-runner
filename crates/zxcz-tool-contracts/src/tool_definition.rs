@@ -890,7 +890,7 @@ pub struct ToolDefinition {
     pub composition: ToolCompositionPolicy,
     /// Static guidance for Host-native orchestration. This never changes
     /// admission, authority, effects, permission, retry, idempotency, or the
-    /// nested WebCodex composition scheduler.
+    /// nested zxcz composition scheduler.
     pub host_orchestration: ToolHostOrchestrationHint,
     pub visibility: ToolVisibility,
     pub category: &'static str,

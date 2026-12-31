@@ -16,6 +16,21 @@ pub struct InstallContext {
     pub desktop: Option<PathBuf>,
     pub build: MachineBuildInfo,
     pub target: InstallerTarget,
+    pub brand: super::package::InstalledPackageBrand,
+}
+
+impl InstallContext {
+    fn expected_component_names(&self) -> ([&'static str; 3], &'static str) {
+        match self.brand {
+            super::package::InstalledPackageBrand::Canonical => {
+                (["zxcz", "zxcz-server", "zxcz-runner"], "zxcz-desktop")
+            }
+            super::package::InstalledPackageBrand::Legacy => (
+                zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+                zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+            ),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -63,12 +78,12 @@ fn installed_linux_package_format() -> Option<PackageFormat> {
     const QUERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
     const QUERY_OUTPUT_BYTES: usize = 4096;
     let deb = std::process::Command::new("/usr/bin/dpkg-query")
-        .args(["-W", "-f=${db:Status-Status}", "webcodex"])
+        .args(["-W", "-f=${db:Status-Status}", "zxcz"])
         .output_with_limits(QUERY_DEADLINE, QUERY_OUTPUT_BYTES)
         .ok()
         .is_some_and(|output| output.status.success() && output.stdout == b"installed");
     let rpm = std::process::Command::new("/usr/bin/rpm")
-        .args(["-q", "--quiet", "webcodex"])
+        .args(["-q", "--quiet", "zxcz"])
         .output_with_limits(QUERY_DEADLINE, QUERY_OUTPUT_BYTES)
         .ok()
         .is_some_and(|output| output.status.success());
@@ -113,8 +128,13 @@ pub fn detected_installer_target() -> Option<InstallerTarget> {
     RuntimePlatform::current().and_then(current_installer_target)
 }
 
-fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries) -> bool {
-    build.validate("webcodex-desktop").is_ok()
+fn aligned_release_build_for_names(
+    build: &MachineBuildInfo,
+    binaries: &InstalledBinaries,
+    desktop_name: &str,
+    runtime_names: &[&str; 3],
+) -> bool {
+    build.validate(desktop_name).is_ok()
         && build.git_dirty == Some(false)
         && unified::stable_version(&build.version)
         && build.git_commit.as_deref().is_some_and(|v| {
@@ -124,7 +144,7 @@ fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries)
         })
         && binaries.bundled
         && binaries.builds.len() == 3
-        && unified::RUNTIME_BINARIES.iter().all(|name| {
+        && runtime_names.iter().all(|name| {
             binaries.builds.iter().any(|info| {
                 info.binary == *name
                     && info.validate(name).is_ok()
@@ -135,30 +155,57 @@ fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries)
         })
 }
 
+fn aligned_release_build(build: &MachineBuildInfo, binaries: &InstalledBinaries) -> bool {
+    aligned_release_build_for_names(build, binaries, "zxcz-desktop", &unified::RUNTIME_BINARIES)
+        || aligned_release_build_for_names(
+            build,
+            binaries,
+            zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+            &zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+        )
+}
+
 fn package_layout(target: InstallerTarget, executable: &Path, runtime: &Path) -> bool {
     #[cfg(not(target_os = "linux"))]
     let _ = target;
     #[cfg(target_os = "macos")]
     {
-        executable.parent()
+        let canonical = executable.parent()
+            == Some(Path::new("/Applications/zxcz Desktop.app/Contents/MacOS"))
+            && runtime == Path::new("/Library/Application Support/zxcz/runtime")
+            && Path::new("/var/db/receipts/dev.zxcz.unified-installer.plist").is_file();
+        let legacy = executable.parent()
             == Some(Path::new(
-                "/Applications/WebCodex Desktop.app/Contents/MacOS",
+                zxcz_core::legacy_compat::LEGACY_MACOS_APP_BIN_DIR,
             ))
-            && runtime == Path::new("/Library/Application Support/WebCodex/runtime")
-            && Path::new("/var/db/receipts/dev.webcodex.unified-installer.plist").is_file()
+            && runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR)
+            && Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_INSTALLER_RECEIPT).is_file();
+        canonical || legacy
     }
     #[cfg(target_os = "linux")]
     {
-        let provenance = match target.format {
-            PackageFormat::Deb => Path::new("/usr/share/doc/webcodex/unified-source-manifest.json"),
-            PackageFormat::Rpm => Path::new("/usr/share/webcodex/unified-source-manifest.json"),
-            _ => return false,
+        let Some((installed, brand)) = super::package::installed_package_with_brand(
+            super::package::PackageInspection::Installed,
+        ) else {
+            return false;
         };
-        super::package::installed_package() == Some(target)
-            && target.flavor.is_full()
-            && executable == Path::new("/usr/lib/webcodex/webcodex-desktop")
-            && runtime == Path::new("/usr/lib/webcodex/webcodex-runtime")
-            && provenance.is_file()
+        if installed != target || !target.flavor.is_full() {
+            return false;
+        }
+        let Some(provenance) = super::package::provenance_path_for_brand(target, brand) else {
+            return false;
+        };
+        let (expected_exec, expected_runtime) = match brand {
+            super::package::InstalledPackageBrand::Canonical => (
+                Path::new("/usr/lib/zxcz/zxcz-desktop"),
+                Path::new("/usr/lib/zxcz/zxcz-runtime"),
+            ),
+            super::package::InstalledPackageBrand::Legacy => (
+                Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN),
+                Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR),
+            ),
+        };
+        executable == expected_exec && runtime == expected_runtime && provenance.is_file()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -241,21 +288,40 @@ fn assess_installation_for_target(
     let context = (|| {
         let root = environment_root.clone();
         let record = assessed_environment(&root, &environment_id)?;
+        #[cfg(target_os = "linux")]
+        let is_legacy_runtime =
+            runtime == Path::new(zxcz_core::legacy_compat::LEGACY_LINUX_RUNTIME_DIR);
+        #[cfg(target_os = "macos")]
+        let is_legacy_runtime =
+            runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let is_legacy_runtime = false;
+        let (expected_desktop, expected_names) = if is_legacy_runtime {
+            (
+                zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+                zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+            )
+        } else {
+            ("zxcz-desktop", ["zxcz", "zxcz-server", "zxcz-runner"])
+        };
+        if !aligned_release_build_for_names(&build, &binaries, expected_desktop, &expected_names) {
+            return None;
+        }
         for (stored, resolved, name) in [
             (
                 &record.request.binaries.cli,
                 &binaries.binaries.cli,
-                "webcodex",
+                expected_names[0],
             ),
             (
                 &record.request.binaries.server,
                 &binaries.binaries.server,
-                "webcodex-server",
+                expected_names[1],
             ),
             (
                 &record.request.binaries.runner,
                 &binaries.binaries.runner,
-                "webcodex-runner",
+                expected_names[2],
             ),
         ] {
             let exact = runtime.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -272,6 +338,11 @@ fn assess_installation_for_target(
             desktop: Some(desktop),
             build,
             target,
+            brand: if is_legacy_runtime {
+                super::package::InstalledPackageBrand::Legacy
+            } else {
+                super::package::InstalledPackageBrand::Canonical
+            },
         })
     })();
     match context {
@@ -326,8 +397,8 @@ pub(super) async fn verify_installed_generation(
         return Err(UpdateError::ProvenanceFailed);
     }
     #[cfg(unix)]
-    unified::verify_installed_update_cli(&context.binaries.cli)?;
-    let published = unified::fetch_release(&context.build.version, target)
+    unified::verify_installed_update_cli_for_brand(&context.binaries.cli, context.brand)?;
+    let published = unified::fetch_release_for_brand(&context.build.version, target, context.brand)
         .await?
         .ok_or(UpdateError::ProvenanceFailed)?;
     if context.build.git_commit.as_deref() != Some(published.source.source_sha.as_str())
@@ -335,13 +406,14 @@ pub(super) async fn verify_installed_generation(
     {
         return Err(UpdateError::ProvenanceFailed);
     }
+    let (runtime_names, desktop_name) = context.expected_component_names();
     for (name, path) in [
-        ("webcodex", &context.binaries.cli),
-        ("webcodex-server", &context.binaries.server),
-        ("webcodex-runner", &context.binaries.runner),
+        (runtime_names[0], &context.binaries.cli),
+        (runtime_names[1], &context.binaries.server),
+        (runtime_names[2], &context.binaries.runner),
     ]
     .into_iter()
-    .chain(context.desktop.as_ref().map(|p| ("webcodex-desktop", p)))
+    .chain(context.desktop.as_ref().map(|p| (desktop_name, p)))
     {
         let expected = published
             .source
@@ -400,7 +472,7 @@ mod tests {
     use super::*;
     #[test]
     fn source_or_dirty_desktop_never_reaches_installation_layout_or_environment() {
-        let mut build: MachineBuildInfo = serde_json::from_value(serde_json::json!({"schema_version":1,"binary":"webcodex-desktop","version":"1.2.3","git_commit":null,"git_dirty":true,"built_at":null,"target":"x86_64-unknown-linux-gnu","architecture":"x86_64","desktop_runtime_contract":{"min_generation":1,"max_generation":1}})).unwrap();
+        let mut build: MachineBuildInfo = serde_json::from_value(serde_json::json!({"schema_version":1,"binary":"zxcz-desktop","version":"1.2.3","git_commit":null,"git_dirty":true,"built_at":null,"target":"x86_64-unknown-linux-gnu","architecture":"x86_64","desktop_runtime_contract":{"min_generation":1,"max_generation":1}})).unwrap();
         let root = PathBuf::from("/not-an-environment");
         let desktop = PathBuf::from("/not-the-desktop");
         // Inject a detected full installer target so classification does not
@@ -477,9 +549,9 @@ mod tests {
                 runner_display_name: None,
                 account: crate::current_account().unwrap(),
                 binaries: RuntimeBinaries {
-                    cli: root.join("webcodex"),
-                    server: root.join("webcodex-server"),
-                    runner: root.join("webcodex-runner"),
+                    cli: root.join("zxcz"),
+                    server: root.join("zxcz-server"),
+                    runner: root.join("zxcz-runner"),
                 },
             },
             username: None,
@@ -528,13 +600,13 @@ pub fn installed_desktop_path(target: InstallerTarget) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         let _ = target;
-        Some(PathBuf::from("/usr/lib/webcodex/webcodex-desktop"))
+        Some(PathBuf::from("/usr/lib/zxcz/zxcz-desktop"))
     }
     #[cfg(target_os = "macos")]
     {
         let _ = target;
         Some(PathBuf::from(
-            "/Applications/WebCodex Desktop.app/Contents/MacOS/WebCodex",
+            "/Applications/zxcz Desktop.app/Contents/MacOS/zxcz",
         ))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -641,7 +713,6 @@ pub async fn assess_headless_installation(
     if !target.flavor.is_full() {
         return assess_runtime_installation(root, record, target).await;
     }
-    let desktop = installed_desktop_path(target).ok_or(UpdateError::UnsupportedPlatform)?;
     let runtime = record
         .request
         .binaries
@@ -649,17 +720,59 @@ pub async fn assess_headless_installation(
         .parent()
         .ok_or(UpdateError::UpgradePreflightFailed)?
         .to_path_buf();
+    #[cfg(target_os = "linux")]
+    let brand =
+        super::package::installed_package_with_brand(super::package::PackageInspection::Installed)
+            .filter(|(t, _)| *t == target)
+            .map_or(super::package::InstalledPackageBrand::Canonical, |(_, b)| b);
+    #[cfg(target_os = "macos")]
+    let brand = if runtime == Path::new(zxcz_core::legacy_compat::LEGACY_MACOS_RUNTIME_DIR) {
+        super::package::InstalledPackageBrand::Legacy
+    } else {
+        super::package::InstalledPackageBrand::Canonical
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let brand = super::package::InstalledPackageBrand::Canonical;
+    let desktop = match brand {
+        super::package::InstalledPackageBrand::Canonical => {
+            installed_desktop_path(target).ok_or(UpdateError::UnsupportedPlatform)?
+        }
+        super::package::InstalledPackageBrand::Legacy => {
+            #[cfg(target_os = "linux")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_LINUX_DESKTOP_BIN)
+            }
+            #[cfg(target_os = "macos")]
+            {
+                PathBuf::from(zxcz_core::legacy_compat::LEGACY_MACOS_APP_BIN_DIR)
+                    .join(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                return Err(UpdateError::UnsupportedPlatform);
+            }
+        }
+    };
     if !package_layout(target, &desktop, &runtime) {
         return Ok((InstallationKind::UnmanagedInstallation, None, vec![]));
     }
+    let (runtime_names, desktop_name) = match brand {
+        super::package::InstalledPackageBrand::Canonical => {
+            (["zxcz", "zxcz-server", "zxcz-runner"], "zxcz-desktop")
+        }
+        super::package::InstalledPackageBrand::Legacy => (
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES,
+            zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY,
+        ),
+    };
     let mut builds = Vec::new();
     for (name, path) in [
-        ("webcodex", &record.request.binaries.cli),
-        ("webcodex-server", &record.request.binaries.server),
-        ("webcodex-runner", &record.request.binaries.runner),
-        ("webcodex-desktop", &desktop),
+        (runtime_names[0], &record.request.binaries.cli),
+        (runtime_names[1], &record.request.binaries.server),
+        (runtime_names[2], &record.request.binaries.runner),
+        (desktop_name, &desktop),
     ] {
-        let expected = if name == "webcodex-desktop" {
+        let expected = if name == desktop_name {
             desktop.clone()
         } else {
             runtime.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
@@ -710,7 +823,7 @@ pub(super) async fn verify_observed_generation(
     let source = match cached_source {
         Some(source) => source,
         None => {
-            published = unified::fetch_release(&observed.version, target)
+            published = unified::fetch_release_for_brand(&observed.version, target, context.brand)
                 .await?
                 .ok_or(UpdateError::ProvenanceFailed)?;
             &published.source
@@ -724,14 +837,15 @@ pub(super) async fn verify_observed_generation(
         return Err(UpdateError::ProvenanceFailed);
     }
     #[cfg(unix)]
-    unified::verify_installed_update_cli(&context.binaries.cli)?;
+    unified::verify_installed_update_cli_for_brand(&context.binaries.cli, context.brand)?;
+    let (runtime_names, desktop_name) = context.expected_component_names();
     for (name, path) in [
-        ("webcodex", &context.binaries.cli),
-        ("webcodex-server", &context.binaries.server),
-        ("webcodex-runner", &context.binaries.runner),
+        (runtime_names[0], &context.binaries.cli),
+        (runtime_names[1], &context.binaries.server),
+        (runtime_names[2], &context.binaries.runner),
     ]
     .into_iter()
-    .chain(context.desktop.as_ref().map(|p| ("webcodex-desktop", p)))
+    .chain(context.desktop.as_ref().map(|p| (desktop_name, p)))
     {
         if source.component_sha256(name) != Some(hash_program(path).await?.as_str()) {
             return Err(UpdateError::ProvenanceFailed);
@@ -751,34 +865,45 @@ async fn assess_runtime_installation(
     Vec<MachineBuildInfo>,
 )> {
     use std::io::Read;
-    if super::package::installed_package() != Some(target)
-        || !super::package::owned_layout(target, &record.request.binaries)
-    {
+    let Some((installed, brand)) =
+        super::package::installed_package_with_brand(super::package::PackageInspection::Installed)
+    else {
+        return Ok((InstallationKind::UnmanagedInstallation, None, vec![]));
+    };
+    if installed != target || !super::package::owned_layout(target, &record.request.binaries) {
         return Ok((InstallationKind::UnmanagedInstallation, None, vec![]));
     }
+    let expected_names = match brand {
+        super::package::InstalledPackageBrand::Canonical => ["zxcz", "zxcz-server", "zxcz-runner"],
+        super::package::InstalledPackageBrand::Legacy => {
+            zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES
+        }
+    };
     let mut builds = Vec::new();
     for (name, path) in [
-        ("webcodex", &record.request.binaries.cli),
-        ("webcodex-server", &record.request.binaries.server),
-        ("webcodex-runner", &record.request.binaries.runner),
+        (expected_names[0], &record.request.binaries.cli),
+        (expected_names[1], &record.request.binaries.server),
+        (expected_names[2], &record.request.binaries.runner),
     ] {
         match probe_installed_build(path, name).await {
             Ok(info) => builds.push(info),
             Err(_) => return Ok((InstallationKind::UnmanagedInstallation, None, builds)),
         }
     }
-    let path = super::package::provenance_path(target).ok_or(UpdateError::ProvenanceFailed)?;
+    let path = super::package::provenance_path_for_brand(target, brand)
+        .ok_or(UpdateError::ProvenanceFailed)?;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .map_err(|_| UpdateError::ProvenanceFailed)?
         .take(unified::MAX_SOURCE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| UpdateError::ProvenanceFailed)?;
-    let source = unified::verify_source_manifest_for_flavor(
+    let source = unified::verify_source_manifest_for_flavor_and_brand(
         &bytes,
         &builds[0].version,
         target.platform,
         target.flavor,
+        brand,
     )?;
     if builds
         .iter()
@@ -793,6 +918,7 @@ async fn assess_runtime_installation(
         desktop: None,
         build: builds[0].clone(),
         target,
+        brand,
     };
     Ok((InstallationKind::Managed, Some(context), builds))
 }

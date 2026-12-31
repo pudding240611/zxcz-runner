@@ -12,12 +12,12 @@ fn write_candidate(root: &Path) -> UpgradeCandidate {
     let mut sums = String::new();
     let mut hashes = BTreeMap::new();
     let desktop_relative = if cfg!(target_os = "macos") {
-        "artifacts/Desktop.app/Contents/MacOS/webcodex-desktop"
+        "artifacts/Desktop.app/Contents/MacOS/zxcz-desktop"
     } else {
-        "artifacts/webcodex-desktop"
+        "artifacts/zxcz-desktop"
     };
     for &name in PackageFlavor::Full.components() {
-        let relative = if name == "webcodex-desktop" {
+        let relative = if name == "zxcz-desktop" {
             desktop_relative.to_string()
         } else {
             format!("artifacts/bin/{name}{}", std::env::consts::EXE_SUFFIX)
@@ -70,17 +70,17 @@ fn write_candidate(root: &Path) -> UpgradeCandidate {
     #[cfg(unix)]
     let desktop_hash = desktop_installed_hash(&root.join(desktop_path)).unwrap();
     #[cfg(not(unix))]
-    let desktop_hash = hashes["webcodex-desktop"].clone();
+    let desktop_hash = hashes["zxcz-desktop"].clone();
     let desktop = json!({
         "path": desktop_path, "sha256": desktop_hash,
         "executable": if cfg!(target_os = "macos") {
-            "Contents/MacOS/webcodex-desktop"
-        } else { "webcodex-desktop" }
+            "Contents/MacOS/zxcz-desktop"
+        } else { "zxcz-desktop" }
     });
     let manifest = json!({
         "schema_version": 1, "version": "1.2.3", "source_sha": "a".repeat(40),
         "source_workflow_run_id": 123,
-        "source_workflow_ref": "yyjeqhc/webcodex/.github/workflows/release-build.yml@refs/tags/v1.2.3",
+        "source_workflow_ref": "pudding240611/zxcz-runner/.github/workflows/release-build.yml@refs/tags/v1.2.3",
         "platform": platform.as_str(), "target": platform.target(),
         "architecture": std::env::consts::ARCH,
         "desktop_runtime_contract": DESKTOP_RUNTIME_CONTRACT,
@@ -111,12 +111,8 @@ fn candidate_relocation_accepts_verified_private_copy_but_old_comparison_rejects
     let mut bundle_b = relocated.clone();
     for candidate in [&mut bundle_a, &mut bundle_b] {
         let path = candidate.root.join("artifacts/Desktop.app");
-        let executable = path.join("Contents/MacOS/webcodex-desktop");
-        candidate
-            .artifacts
-            .get_mut("webcodex-desktop")
-            .unwrap()
-            .path = executable.clone();
+        let executable = path.join("Contents/MacOS/zxcz-desktop");
+        candidate.artifacts.get_mut("zxcz-desktop").unwrap().path = executable.clone();
         candidate.desktop.as_mut().unwrap().path = path;
         candidate.desktop.as_mut().unwrap().executable = executable;
         candidate
@@ -124,7 +120,7 @@ fn candidate_relocation_accepts_verified_private_copy_but_old_comparison_rejects
             .as_mut()
             .unwrap()
             .managed_files
-            .insert("WebCodex.exe".into(), "a".repeat(64));
+            .insert("zxcz.exe".into(), "a".repeat(64));
     }
     verify_relocated_candidate_identity(&bundle_a, &bundle_b).unwrap();
     bundle_b
@@ -132,7 +128,7 @@ fn candidate_relocation_accepts_verified_private_copy_but_old_comparison_rejects
         .as_mut()
         .unwrap()
         .managed_files
-        .insert("WebCodex.exe".into(), "b".repeat(64));
+        .insert("zxcz.exe".into(), "b".repeat(64));
     assert!(verify_relocated_candidate_identity(&bundle_a, &bundle_b).is_err());
 }
 
@@ -149,8 +145,8 @@ fn candidate_relocation_preserves_every_metadata_and_payload_identity() {
         ("/source_workflow_ref", json!("changed-workflow")),
         ("/manifest_sha256", json!("c".repeat(64))),
         ("/provenance_verified", json!(true)),
-        ("/artifacts/webcodex/sha256", json!("c".repeat(64))),
-        ("/artifacts/webcodex/build_info/built_at", json!("124")),
+        ("/artifacts/zxcz/sha256", json!("c".repeat(64))),
+        ("/artifacts/zxcz/build_info/built_at", json!("124")),
         ("/desktop/sha256", json!("c".repeat(64))),
     ] {
         let mut value_with_change = serde_json::to_value(&relocated).unwrap();
@@ -162,17 +158,16 @@ fn candidate_relocation_preserves_every_metadata_and_payload_identity() {
         );
     }
     let mut changed = relocated.clone();
-    changed.artifacts.get_mut("webcodex").unwrap().path =
-        changed.root.join("different-layout/webcodex");
+    changed.artifacts.get_mut("zxcz").unwrap().path = changed.root.join("different-layout/zxcz");
     assert!(verify_relocated_candidate_identity(&prepared, &changed).is_err());
     changed = relocated.clone();
-    changed.artifacts.remove("webcodex-runner");
+    changed.artifacts.remove("zxcz-runner");
     assert!(verify_relocated_candidate_identity(&prepared, &changed).is_err());
     changed = relocated.clone();
     changed.desktop = None;
     assert!(verify_relocated_candidate_identity(&prepared, &changed).is_err());
     // The actual verifier still authenticates copied bytes before comparison.
-    std::fs::write(&relocated.artifacts["webcodex"].path, b"changed bytes").unwrap();
+    std::fs::write(&relocated.artifacts["zxcz"].path, b"changed bytes").unwrap();
     assert_eq!(
         verify_upgrade_candidate(&relocated.root).unwrap_err().code,
         "candidate_checksum"
@@ -185,17 +180,17 @@ fn candidate_relocation_rejects_uncontained_absolute_and_parent_paths() {
     let prepared = write_candidate(&directory.path().join("owner"));
     let relocated = write_candidate(&directory.path().join("hook"));
     for path in [
-        PathBuf::from("artifacts/bin/webcodex"),
-        prepared.artifacts["webcodex"].path.clone(),
+        PathBuf::from("artifacts/bin/zxcz"),
+        prepared.artifacts["zxcz"].path.clone(),
         relocated
             .root
             .with_file_name("hook-extra")
-            .join("artifacts/bin/webcodex"),
-        relocated.root.join("../owner/artifacts/bin/webcodex"),
+            .join("artifacts/bin/zxcz"),
+        relocated.root.join("../owner/artifacts/bin/zxcz"),
         relocated.root.clone(),
     ] {
         let mut changed = relocated.clone();
-        changed.artifacts.get_mut("webcodex").unwrap().path = path;
+        changed.artifacts.get_mut("zxcz").unwrap().path = path;
         assert_eq!(
             verify_relocated_candidate_identity(&prepared, &changed)
                 .unwrap_err()
@@ -204,8 +199,7 @@ fn candidate_relocation_rejects_uncontained_absolute_and_parent_paths() {
         );
     }
     let mut changed = relocated.clone();
-    changed.desktop.as_mut().unwrap().executable =
-        prepared.artifacts["webcodex-desktop"].path.clone();
+    changed.desktop.as_mut().unwrap().executable = prepared.artifacts["zxcz-desktop"].path.clone();
     assert_eq!(
         verify_relocated_candidate_identity(&prepared, &changed)
             .unwrap_err()
@@ -230,10 +224,10 @@ fn candidate_relocation_rejects_uncontained_absolute_and_parent_paths() {
     );
     #[cfg(unix)]
     {
-        std::fs::remove_file(&relocated.artifacts["webcodex"].path).unwrap();
+        std::fs::remove_file(&relocated.artifacts["zxcz"].path).unwrap();
         std::os::unix::fs::symlink(
-            &prepared.artifacts["webcodex"].path,
-            &relocated.artifacts["webcodex"].path,
+            &prepared.artifacts["zxcz"].path,
+            &relocated.artifacts["zxcz"].path,
         )
         .unwrap();
         assert_eq!(

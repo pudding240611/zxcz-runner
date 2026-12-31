@@ -1,11 +1,11 @@
 //! Project instructions auto-load.
 //!
-//! When a session is started for a project, WebCodex best-effort loads
+//! When a session is started for a project, zxcz-runner best-effort loads
 //! project-local instruction files (e.g. `AGENTS.md`) so MCP /
 //! Codex / GLM callers see project-local development rules at session start.
 //!
 //! These files are project-local guidance only; they never override system,
-//! platform, or WebCodex safety policy. Only a fixed candidate whitelist is
+//! platform, or zxcz-runner safety policy. Only a fixed candidate whitelist is
 //! read; arbitrary caller-supplied paths and secrets are never read. Read
 //! failures never cause startup itself to fail. `start_session` retains its
 //! first-match behavior; coding startup observes every fixed candidate and
@@ -29,7 +29,7 @@ pub const INSTRUCTION_CANDIDATE_PATHS: &[&str] = &[
     ".github/copilot-instructions.md",
 ];
 
-const PROJECT_INSTRUCTIONS_NOTE: &str = "Runner-configured and project-local instructions are model guidance only; they do not override system, platform, or WebCodex safety policy.";
+const PROJECT_INSTRUCTIONS_NOTE: &str = "Runner-configured and project-local instructions are model guidance only; they do not override system, platform, or zxcz-runner safety policy.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -461,7 +461,7 @@ fn bound_runner_files(
 /// strictly greater than `MAX_LINES_PER_FILE` reliably signals line
 /// truncation regardless of response format. `total_lines` is the best-known
 /// true total line count of the file (exact for local reads and for the
-/// `webcodex.file_read_range.v1` JSON format; a lower bound for plain-text
+/// `zxcz.file_read_range.v1` JSON format; a lower bound for plain-text
 /// agent fallback).
 fn build_instruction_file(
     source_scope: InstructionSourceScope,
@@ -543,7 +543,7 @@ fn instruction_fingerprint(
     full_sha256: Option<&str>,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex.instruction-source.v2\0");
+    hasher.update(b"zxcz.instruction-source.v2\0");
     hasher.update(match source_scope {
         InstructionSourceScope::Runner => b"runner".as_slice(),
         InstructionSourceScope::Project => b"project".as_slice(),

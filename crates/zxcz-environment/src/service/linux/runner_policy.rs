@@ -41,7 +41,7 @@ pub(super) fn upgrade(path: &Path, expected: &str, owner: u32) -> Result<bool, S
         return Err(failed());
     }
     let parent = path.parent().ok_or_else(failed)?;
-    let temporary = parent.join(format!(".webcodex-policy-{}", uuid::Uuid::new_v4()));
+    let temporary = parent.join(format!(".zxcz-policy-{}", uuid::Uuid::new_v4()));
     write_new(&temporary, expected)?;
     let result = (|| {
         let current = fs::symlink_metadata(path).map_err(|_| failed())?;

@@ -24,8 +24,8 @@ pub(crate) const MAX_GIT_BLOB_RESULT_BYTES: usize = 180 * 1024;
 const GIT_BLOB_TRANSPORT_SAFE_BYTES: usize = 180 * 1024;
 /// Fallback cap when `base64` is absent and POSIX `od -An -tx1` hex framing (2x) is used.
 const GIT_BLOB_HEX_TRANSPORT_SAFE_BYTES: usize = 80 * 1024;
-const GIT_BLOB_START_MARKER: &str = "@@WEBCODEX_GIT_BLOB_START@@";
-const GIT_BLOB_END_MARKER: &str = "@@WEBCODEX_GIT_BLOB_END@@";
+const GIT_BLOB_START_MARKER: &str = "@@ZXCZ_GIT_BLOB_START@@";
+const GIT_BLOB_END_MARKER: &str = "@@ZXCZ_GIT_BLOB_END@@";
 
 /// Mandatory POSIX `od -v -An -tu1 | awk` validator enforcing RFC 3629 UTF-8 and
 /// rejecting NUL bytes (exit 2 = binary NUL, exit 3 = invalid UTF-8, exit 4 = non-numeric token)
@@ -182,8 +182,8 @@ pub(crate) fn git_blob_read_command(
             "obj_size=$(git cat-file -s \"$blob_oid\" 2>/dev/null || true); ",
             "case \"$obj_size\" in ''|*[!0-9]*) printf 'status=blob_unavailable\\n'; exit 0;; esac; ",
             "if [ \"$obj_size\" -gt {max_blob_bytes} ]; then printf 'status=blob_too_large\\nbyte_length=%s\\n' \"$obj_size\"; exit 0; fi; ",
-            "tmpf=$(mktemp \"${{TMPDIR:-/tmp}}/webcodex-git-blob.XXXXXX\" 2>/dev/null) || {{ printf 'status=blob_unavailable\\n'; exit 0; }}; ",
-            "encf=$(mktemp \"${{TMPDIR:-/tmp}}/webcodex-git-blob-enc.XXXXXX\" 2>/dev/null) || {{ rm -f -- \"$tmpf\"; printf 'status=blob_unavailable\\n'; exit 0; }}; ",
+            "tmpf=$(mktemp \"${{TMPDIR:-/tmp}}/zxcz-git-blob.XXXXXX\" 2>/dev/null) || {{ printf 'status=blob_unavailable\\n'; exit 0; }}; ",
+            "encf=$(mktemp \"${{TMPDIR:-/tmp}}/zxcz-git-blob-enc.XXXXXX\" 2>/dev/null) || {{ rm -f -- \"$tmpf\"; printf 'status=blob_unavailable\\n'; exit 0; }}; ",
             "slicef=''; odrcf=''; ",
             "cleanup_blob() {{ rm -f -- \"$tmpf\" \"$encf\" ${{slicef:+\"$slicef\"}} ${{odrcf:+\"$odrcf\"}}; }}; ",
             "trap cleanup_blob EXIT; trap 'exit 130' HUP INT TERM; ",
@@ -193,8 +193,8 @@ pub(crate) fn git_blob_read_command(
             "if [ \"$obj_size\" -le \"$cap\" ]; then ",
             "srcf=\"$tmpf\"; payload_bytes=\"$obj_size\"; total_lines=0; pre_sliced=0; single_line_cut=0; ",
             "else ",
-            "slicef=$(mktemp \"${{TMPDIR:-/tmp}}/webcodex-git-blob-slice.XXXXXX\" 2>/dev/null) || {{ printf 'status=blob_unavailable\\n'; exit 0; }}; ",
-            "odrcf=$(mktemp \"${{TMPDIR:-/tmp}}/webcodex-git-blob-rc.XXXXXX\" 2>/dev/null) || {{ printf 'status=blob_unavailable\\n'; exit 0; }}; ",
+            "slicef=$(mktemp \"${{TMPDIR:-/tmp}}/zxcz-git-blob-slice.XXXXXX\" 2>/dev/null) || {{ printf 'status=blob_unavailable\\n'; exit 0; }}; ",
+            "odrcf=$(mktemp \"${{TMPDIR:-/tmp}}/zxcz-git-blob-rc.XXXXXX\" 2>/dev/null) || {{ printf 'status=blob_unavailable\\n'; exit 0; }}; ",
             "{{ od -v -An -tu1 <\"$tmpf\"; printf '%s\\n' \"$?\" >\"$odrcf\"; }} | LC_ALL=C awk '{utf8_awk}'; ",
             "awk_rc=$?; od_rc=$(cat \"$odrcf\" 2>/dev/null || true); ",
             "if [ \"$awk_rc\" -eq 2 ]; then printf 'status=binary_blob\\nbyte_length=%s\\n' \"$obj_size\"; exit 0; fi; ",

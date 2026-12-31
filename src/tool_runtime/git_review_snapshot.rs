@@ -227,7 +227,7 @@ fn review_snapshot_id(
     projection_identity: &Value,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"webcodex.git-review-snapshot.v1\0");
+    hasher.update(b"zxcz.git-review-snapshot.v1\0");
     for value in [caller_fingerprint, project, session_id.unwrap_or("")] {
         hasher.update((value.len() as u64).to_be_bytes());
         hasher.update(value.as_bytes());

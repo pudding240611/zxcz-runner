@@ -7,6 +7,63 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::process::Command;
 
 const UNIT_DIR: &str = "/etc/systemd/system";
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct TestSystemdOverrides {
+    systemctl_bin: Option<PathBuf>,
+    system_unit_dir: Option<PathBuf>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SYSTEMD_OVERRIDES: std::cell::RefCell<TestSystemdOverrides> =
+        std::cell::RefCell::new(TestSystemdOverrides::default());
+}
+
+#[cfg(test)]
+pub(crate) struct TestSystemdGuard {
+    prev: TestSystemdOverrides,
+}
+
+#[cfg(test)]
+impl Drop for TestSystemdGuard {
+    fn drop(&mut self) {
+        TEST_SYSTEMD_OVERRIDES.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.prev);
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_systemd_overrides(
+    systemctl_bin: Option<PathBuf>,
+    system_unit_dir: Option<PathBuf>,
+) -> TestSystemdGuard {
+    let prev = TEST_SYSTEMD_OVERRIDES.with(|cell| {
+        std::mem::replace(
+            &mut *cell.borrow_mut(),
+            TestSystemdOverrides {
+                systemctl_bin,
+                system_unit_dir,
+            },
+        )
+    });
+    TestSystemdGuard { prev }
+}
+
+#[cfg(test)]
+pub(crate) fn has_test_system_unit_dir_override() -> bool {
+    TEST_SYSTEMD_OVERRIDES.with(|cell| cell.borrow().system_unit_dir.is_some())
+}
+
+fn system_unit_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_SYSTEMD_OVERRIDES.with(|cell| cell.borrow().system_unit_dir.clone()) {
+        return dir;
+    }
+    PathBuf::from(UNIT_DIR)
+}
 mod runner_policy;
 
 fn check_runner_configuration(spec: &ServiceSpec) -> Result<(), ServiceError> {
@@ -83,38 +140,100 @@ pub(super) fn grant_service_directory(spec: &ServiceSpec, path: &Path) -> Result
     Ok(())
 }
 
+fn unit_dir_for_spec(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
+    if spec.scope == ServiceScope::User {
+        Ok(scope::user_account(spec)?.1.join(".config/systemd/user"))
+    } else {
+        Ok(system_unit_dir())
+    }
+}
+fn active_service_id(spec: &ServiceSpec) -> (String, bool) {
+    if super::is_legacy_service_spec(spec) {
+        return (legacy_service_id(&spec.id), true);
+    }
+    if spec.exact_brand {
+        return (spec.id.clone(), false);
+    }
+    let Ok(dir) = unit_dir_for_spec(spec) else {
+        return (spec.id.clone(), false);
+    };
+    if dir.join(format!("{}.service", spec.id)).exists() {
+        return (spec.id.clone(), false);
+    }
+    let legacy = legacy_service_id(&spec.id);
+    if legacy != spec.id && dir.join(format!("{legacy}.service")).exists() {
+        return (legacy, true);
+    }
+    (spec.id.clone(), false)
+}
+fn active_socket_id(spec: &ServiceSpec) -> (String, bool) {
+    if super::is_legacy_service_spec(spec) {
+        return (legacy_service_id(&spec.id), true);
+    }
+    if spec.exact_brand {
+        return (spec.id.clone(), false);
+    }
+    let dir = system_unit_dir();
+    if std::fs::symlink_metadata(dir.join(format!("{}.socket", spec.id))).is_ok() {
+        return (spec.id.clone(), false);
+    }
+    let legacy = legacy_service_id(&spec.id);
+    if legacy != spec.id && std::fs::symlink_metadata(dir.join(format!("{legacy}.socket"))).is_ok()
+    {
+        return (legacy, true);
+    }
+    (spec.id.clone(), false)
+}
 pub(super) fn unit_name(spec: &ServiceSpec) -> String {
-    format!("{}.service", spec.id)
+    format!("{}.service", active_service_id(spec).0)
 }
 fn unit_path(spec: &ServiceSpec) -> Result<PathBuf, ServiceError> {
-    let directory = if spec.scope == ServiceScope::User {
-        scope::user_account(spec)?.1.join(".config/systemd/user")
-    } else {
-        PathBuf::from(UNIT_DIR)
-    };
-    Ok(directory.join(unit_name(spec)))
+    Ok(unit_dir_for_spec(spec)?.join(unit_name(spec)))
 }
 fn socket_name(spec: &ServiceSpec) -> String {
-    format!("{}.socket", spec.id)
+    format!("{}.socket", active_socket_id(spec).0)
 }
 fn socket_path(spec: &ServiceSpec) -> PathBuf {
-    Path::new(UNIT_DIR).join(socket_name(spec))
+    system_unit_dir().join(socket_name(spec))
 }
 
 fn systemctl(spec: &ServiceSpec, args: &[&str]) -> Result<String, ServiceError> {
     if spec.scope == ServiceScope::User {
         scope::verify_current_user(spec)?;
     }
-    let binary = ["/usr/bin/systemctl", "/bin/systemctl"]
-        .iter()
-        .find(|path| Path::new(path).is_file())
-        .ok_or_else(|| {
-            ServiceError::new(
-                ServiceErrorCode::MissingPrerequisite,
-                "systemctl is unavailable",
-            )
-        })?;
-    let mut command = Command::new(binary);
+    #[cfg(test)]
+    let test_override = TEST_SYSTEMD_OVERRIDES.with(|cell| cell.borrow().systemctl_bin.clone());
+    let binary: PathBuf = {
+        #[cfg(test)]
+        if let Some(bin) = test_override {
+            bin
+        } else {
+            ["/usr/bin/systemctl", "/bin/systemctl"]
+                .iter()
+                .find(|path| Path::new(path).is_file())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    ServiceError::new(
+                        ServiceErrorCode::MissingPrerequisite,
+                        "systemctl is unavailable",
+                    )
+                })?
+        }
+        #[cfg(not(test))]
+        {
+            ["/usr/bin/systemctl", "/bin/systemctl"]
+                .iter()
+                .find(|path| Path::new(path).is_file())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    ServiceError::new(
+                        ServiceErrorCode::MissingPrerequisite,
+                        "systemctl is unavailable",
+                    )
+                })?
+        }
+    };
+    let mut command = Command::new(&binary);
     if spec.scope == ServiceScope::User {
         command.arg("--user");
     }
@@ -182,7 +301,20 @@ fn unit_status(
                     == if spec.scope == ServiceScope::User {
                         unsafe { libc::geteuid() }
                     } else {
-                        0
+                        #[cfg(test)]
+                        {
+                            if TEST_SYSTEMD_OVERRIDES
+                                .with(|cell| cell.borrow().system_unit_dir.is_some())
+                            {
+                                unsafe { libc::geteuid() }
+                            } else {
+                                0
+                            }
+                        }
+                        #[cfg(not(test))]
+                        {
+                            0
+                        }
                     }
                 && meta.permissions().mode() & 0o022 == 0 =>
         {
@@ -392,7 +524,17 @@ pub(super) fn install(
     spec: &ServiceSpec,
     credential: Option<&ServiceCredential>,
 ) -> Result<ServiceStatus, ServiceError> {
-    if spec.scope == ServiceScope::System && unsafe { libc::geteuid() } != 0 {
+    let skip_root_check = {
+        #[cfg(test)]
+        {
+            has_test_system_unit_dir_override()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    };
+    if spec.scope == ServiceScope::System && !skip_root_check && unsafe { libc::geteuid() } != 0 {
         return Err(ServiceError::new(
             ServiceErrorCode::PermissionDenied,
             "system service installation requires root authorization",
@@ -500,18 +642,50 @@ pub(super) fn start(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
 }
 
 pub(super) fn stop(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
+    if spec.linux_socket.is_some() {
+        let candidates = [
+            (socket_name(spec), socket_path(spec), render_socket(spec)?),
+            (unit_name(spec), unit_path(spec)?, render_unit(spec)?),
+        ];
+        let mut owned_names = Vec::new();
+        for (name, path, body) in candidates {
+            let observed = unit_status(spec, &path, &name, &body)?;
+            match observed.ownership {
+                Ownership::Absent => continue,
+                Ownership::Owned => owned_names.push(name),
+                Ownership::Foreign => {
+                    return Err(ServiceError::new(
+                        ServiceErrorCode::ForeignService,
+                        "refusing to stop foreign service unit",
+                    ));
+                }
+                Ownership::Unknown => {
+                    return Err(ServiceError::new(
+                        ServiceErrorCode::OwnershipUnknown,
+                        "cannot confirm ownership before stop",
+                    ));
+                }
+            }
+        }
+        if owned_names.is_empty() {
+            return inspect(spec);
+        }
+        for name in owned_names {
+            if let Err(error) = systemctl(spec, &["stop", &name]) {
+                return Err(ServiceError::new(
+                    ServiceErrorCode::OutcomeUnknown,
+                    format!("stop failed ({error}); inspect before retrying"),
+                ));
+            }
+        }
+        return inspect(spec);
+    }
     let status = inspect(spec)?;
     check_owned(&status)?;
-    if status.running == Some(false) && spec.linux_socket.is_none() {
+    if status.running == Some(false) {
         return Ok(status);
     }
-    let result = if spec.linux_socket.is_some() {
-        systemctl(spec, &["stop", &socket_name(spec)])
-            .and_then(|_| systemctl(spec, &["stop", &unit_name(spec)]))
-    } else {
-        systemctl(spec, &["stop", &unit_name(spec)])
-    };
-    if let Err(error) = result {
+    if let Err(error) = systemctl(spec, &["stop", &unit_name(spec)]) {
         return Err(ServiceError::new(
             ServiceErrorCode::OutcomeUnknown,
             format!("stop failed ({error}); inspect before retrying"),
@@ -538,38 +712,52 @@ pub(super) fn restart(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError>
 }
 
 pub(super) fn uninstall(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
-    let status = inspect(spec)?;
-    if status.ownership == Ownership::Absent {
-        return Ok(status);
-    }
-    check_owned(&status)?;
-    if status.running != Some(false) {
-        return Err(ServiceError::new(
-            ServiceErrorCode::Busy,
-            "stop service explicitly before uninstall",
-        ));
-    }
-    let mut units = vec![(unit_name(spec), unit_path(spec)?, render_unit(spec)?)];
+    let mut candidates = vec![(unit_name(spec), unit_path(spec)?, render_unit(spec)?)];
     if spec.linux_socket.is_some() {
-        units.push((socket_name(spec), socket_path(spec), render_socket(spec)?));
+        candidates.push((socket_name(spec), socket_path(spec), render_socket(spec)?));
     }
+    let mut present_units = Vec::new();
     let mut prior_enabled = Vec::new();
-    for (name, path, body) in &units {
-        let observed = unit_status(spec, path, name, body)?;
-        check_owned(&observed)?;
-        if observed.running != Some(false) {
-            return Err(ServiceError::new(
-                ServiceErrorCode::Busy,
-                "stop all service units before uninstall",
-            ));
+    for (name, path, body) in candidates {
+        let observed = unit_status(spec, &path, &name, &body)?;
+        match observed.ownership {
+            Ownership::Absent => continue,
+            Ownership::Owned => {
+                let active_state = show(spec, &name)?
+                    .get("ActiveState")
+                    .cloned()
+                    .unwrap_or_default();
+                if !matches!(active_state.as_str(), "inactive" | "failed") {
+                    return Err(ServiceError::new(
+                        ServiceErrorCode::Busy,
+                        "stop all service units before uninstall",
+                    ));
+                }
+                prior_enabled.push(observed.enabled == Some(true));
+                present_units.push((name, path, body));
+            }
+            Ownership::Foreign => {
+                return Err(ServiceError::new(
+                    ServiceErrorCode::ForeignService,
+                    "refusing to uninstall foreign service unit",
+                ));
+            }
+            Ownership::Unknown => {
+                return Err(ServiceError::new(
+                    ServiceErrorCode::OwnershipUnknown,
+                    "cannot confirm ownership before uninstall",
+                ));
+            }
         }
-        prior_enabled.push(observed.enabled == Some(true));
+    }
+    if present_units.is_empty() {
+        return inspect(spec);
     }
     let result = (|| {
-        for (name, _, _) in &units {
+        for (name, _, _) in &present_units {
             systemctl(spec, &["disable", name])?;
         }
-        for (_, path, _) in &units {
+        for (_, path, _) in &present_units {
             fs::remove_file(path).map_err(|_| {
                 ServiceError::new(ServiceErrorCode::OutcomeUnknown, "unit removal failed")
             })?;
@@ -579,14 +767,14 @@ pub(super) fn uninstall(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceErro
     })();
     if let Err(error) = result {
         // Exact rendered contents were validated before the first mutation.
-        // Restore files before restoring their prior enabled state.
-        for (_, path, body) in &units {
+        // Restore only units that existed prior to uninstall.
+        for (_, path, body) in &present_units {
             if !path.exists() {
                 let _ = write_new(path, body);
             }
         }
         let _ = systemctl(spec, &["daemon-reload"]);
-        for ((name, _, _), enabled) in units.iter().zip(&prior_enabled) {
+        for ((name, _, _), enabled) in present_units.iter().zip(&prior_enabled) {
             if *enabled {
                 let _ = systemctl(spec, &["enable", name]);
             }
@@ -683,9 +871,17 @@ pub(super) fn render_unit(spec: &ServiceSpec) -> Result<String, ServiceError> {
                 "invalid systemd executable path",
             )
         })?;
+    let (_, is_legacy) = active_service_id(spec);
+    let (marker, brand) = if is_legacy {
+        (
+            legacy_ownership_marker(spec),
+            zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+        )
+    } else {
+        (ownership_marker(spec), "zxcz")
+    };
     let mut out = format!(
-        "# {}\n[Unit]\nDescription=WebCodex {}\n",
-        ownership_marker(spec),
+        "# {marker}\n[Unit]\nDescription={brand} {}\n",
         spec.component.as_str()
     );
     if spec.linux_socket.is_some() {
@@ -759,7 +955,17 @@ pub(super) fn render_socket(spec: &ServiceSpec) -> Result<String, ServiceError> 
             "socket address must be a fixed IP:port",
         )
     })?;
-    Ok(format!("# {}\n[Unit]\nDescription=WebCodex HTTP Socket\n\n[Socket]\nListenStream={}\nService={}\nFileDescriptorName=webcodex-http\n\n[Install]\nWantedBy=sockets.target\n", ownership_marker(spec), socket.listen, unit_name(spec)))
+    let (sock_id, is_legacy) = active_socket_id(spec);
+    let (marker, brand, fd_name) = if is_legacy {
+        (
+            legacy_ownership_marker(spec),
+            zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX,
+            zxcz_core::legacy_compat::LEGACY_HTTP_FD_NAME,
+        )
+    } else {
+        (ownership_marker(spec), "zxcz", "zxcz-http")
+    };
+    Ok(format!("# {marker}\n[Unit]\nDescription={brand} HTTP Socket\n\n[Socket]\nListenStream={}\nService={sock_id}.service\nFileDescriptorName={fd_name}\n\n[Install]\nWantedBy=sockets.target\n", socket.listen))
 }
 
 #[cfg(test)]
@@ -777,11 +983,11 @@ mod tests {
         let text = render_unit(&spec).unwrap();
         assert_eq!(
             system_path,
-            Path::new("/etc/systemd/system/webcodex-runner.service")
+            Path::new("/etc/systemd/system/zxcz-runner.service")
         );
         assert_eq!(
             unit_path(&spec).unwrap(),
-            Path::new("/home/alice/.config/systemd/user/webcodex-runner.service")
+            Path::new("/home/alice/.config/systemd/user/zxcz-runner.service")
         );
         assert!(text.contains("WantedBy=default.target"));
         for forbidden in [
@@ -793,7 +999,7 @@ mod tests {
             assert!(!text.contains(forbidden));
         }
         assert!(text.contains("--config"));
-        assert!(text.contains("WebCodex managed v1"));
+        assert!(text.contains("zxcz managed v1"));
     }
     #[test]
     fn runner_unit_preserves_owner_and_escapes_arguments() {
@@ -802,7 +1008,7 @@ mod tests {
         let body = render_unit(&spec).unwrap();
         assert!(body.contains("User=alice\n"));
         assert!(body.contains("\"a%%b c\""));
-        assert!(body.contains("WebCodex managed v1 component=runner"));
+        assert!(body.contains("zxcz managed v1 component=runner"));
         assert!(body.contains("RestartPreventExitStatus=2\n"));
         assert!(body.contains("Restart=on-failure\nRestartSec=5s\n"));
         spec.component = Component::Server;
@@ -813,15 +1019,15 @@ mod tests {
     #[test]
     fn server_socket_matches_existing_unit_name() {
         let mut spec = crate::service::tests::sample_spec();
-        spec.id = "webcodex".into();
+        spec.id = "zxcz".into();
         spec.component = Component::Server;
         spec.linux_socket = Some(LinuxSocketSpec {
             listen: "127.0.0.1:8765".into(),
         });
         assert!(render_socket(&spec)
             .unwrap()
-            .contains("Service=webcodex.service"));
-        assert_eq!(socket_name(&spec), "webcodex.socket");
+            .contains("Service=zxcz.service"));
+        assert_eq!(socket_name(&spec), "zxcz.socket");
     }
 }
 

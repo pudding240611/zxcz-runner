@@ -748,7 +748,7 @@ pub(crate) fn command_rejected_message(
 
 pub(crate) fn command_outcome_unknown_message(reason: impl AsRef<str>) -> String {
     format!(
-        "Command execution outcome is unknown: {}.\nThe command may have started or produced side effects, but WebCodex did not receive a terminal result.\nDo not automatically retry a potentially side-effecting command.\nRetry guidance: inspect the actual Job, process, service, or target state as appropriate before deciding whether retry is safe.",
+        "Command execution outcome is unknown: {}.\nThe command may have started or produced side effects, but zxcz-server did not receive a terminal result.\nDo not automatically retry a potentially side-effecting command.\nRetry guidance: inspect the actual Job, process, service, or target state as appropriate before deciding whether retry is safe.",
         reason.as_ref()
     )
 }
@@ -773,7 +773,7 @@ pub(crate) fn command_timeout_message(
     stderr_tail: &str,
 ) -> String {
     format!(
-        "Command timed out after {}s.\nCommand definitely started, but WebCodex cannot prove its side effects ended with the timeout.\nOutput tails before timeout:\nstdout_tail:\n{}\nstderr_tail:\n{}\nRetry guidance: do not blindly retry. First inspect the actual Job, process, service, and target state. On a fresh safe attempt, keep ordinary long work on its canonical execution tool and Job handoff; use run_job only for intentional asynchronous shell start. If a new native child must survive Runner restart/replacement, use run_detached_process from the start instead of changing tools merely for duration.",
+        "Command timed out after {}s.\nCommand definitely started, but zxcz-server cannot prove its side effects ended with the timeout.\nOutput tails before timeout:\nstdout_tail:\n{}\nstderr_tail:\n{}\nRetry guidance: do not blindly retry. First inspect the actual Job, process, service, and target state. On a fresh safe attempt, keep ordinary long work on its canonical execution tool and Job handoff; use run_job only for intentional asynchronous shell start. If a new native child must survive Runner restart/replacement, use run_detached_process from the start instead of changing tools merely for duration.",
         timeout_secs, stdout_tail, stderr_tail
     )
 }
@@ -852,23 +852,23 @@ mod tests {
 
     #[test]
     fn runner_cwd_preserves_windows_native_path_syntax_across_server_platforms() {
-        let project = windows_project(r"\\?\E:\git\webcodex");
+        let project = windows_project(r"\\?\E:\git\zxcz");
         for (cwd, expected, relative) in [
-            (None, r"\\?\E:\git\webcodex", "."),
-            (Some("."), r"\\?\E:\git\webcodex", "."),
+            (None, r"\\?\E:\git\zxcz", "."),
+            (Some("."), r"\\?\E:\git\zxcz", "."),
             (
                 Some("apps/desktop"),
-                r"\\?\E:\git\webcodex\apps\desktop",
+                r"\\?\E:\git\zxcz\apps\desktop",
                 "apps/desktop",
             ),
             (
                 Some(r"apps\desktop"),
-                r"\\?\E:\git\webcodex\apps\desktop",
+                r"\\?\E:\git\zxcz\apps\desktop",
                 "apps/desktop",
             ),
             (
-                Some(r"e:/GIT/WEBCODEX/apps/桌面 project"),
-                r"\\?\E:\git\webcodex\apps\桌面 project",
+                Some(r"e:/GIT/ZXCZ/apps/桌面 project"),
+                r"\\?\E:\git\zxcz\apps\桌面 project",
                 "apps/桌面 project",
             ),
         ] {
@@ -881,10 +881,10 @@ mod tests {
             );
         }
 
-        let plain_project = windows_project(r"E:\git\webcodex");
+        let plain_project = windows_project(r"E:\git\zxcz");
         let resolved =
-            resolve_runner_cwd(&plain_project, Some(r"\\?\e:\GIT\WEBCODEX\apps/desktop")).unwrap();
-        assert_eq!(resolved, r"E:\git\webcodex\apps\desktop");
+            resolve_runner_cwd(&plain_project, Some(r"\\?\e:\GIT\ZXCZ\apps/desktop")).unwrap();
+        assert_eq!(resolved, r"E:\git\zxcz\apps\desktop");
         assert_eq!(
             project_relative_runner_cwd(&plain_project, &resolved).unwrap(),
             "apps/desktop"
@@ -893,12 +893,12 @@ mod tests {
 
     #[test]
     fn runner_cwd_windows_lexical_boundary_rejects_escape_and_ambiguous_roots() {
-        let project = windows_project(r"\\?\E:\git\webcodex");
+        let project = windows_project(r"\\?\E:\git\zxcz");
         for cwd in [
             r"..\outside",
             "../outside",
             r"E:\git\other",
-            r"F:\git\webcodex",
+            r"F:\git\zxcz",
             r"\Windows",
             r"\\server\share\repo",
             r"E:drive-relative",

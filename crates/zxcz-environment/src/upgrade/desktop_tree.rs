@@ -294,7 +294,7 @@ mod tests {
     fn bundle_digest_and_copy_keep_relative_links_but_reject_escape() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         let temp = tempfile::tempdir().unwrap();
-        let bundle = temp.path().join("WebCodex.app");
+        let bundle = temp.path().join("zxcz.app");
         std::fs::create_dir(&bundle).unwrap();
         std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(bundle.join("binary"), b"old desktop").unwrap();

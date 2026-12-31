@@ -10,10 +10,8 @@ pub(crate) const SERVER_SERVICE_FILE: &str = "/etc/systemd/system/zxcz-runner-se
 pub(crate) const SERVER_SERVICE_UNIT: &str = "zxcz-runner-server.service";
 pub(crate) const SERVER_SOCKET_UNIT: &str = "zxcz-runner-server.socket";
 pub(crate) const RUNNER_SERVICE_UNIT: &str = "zxcz-runner.service";
-pub(crate) const LEGACY_SERVER_SERVICE_FILES: &[&str] = &[
-    "/etc/systemd/system/webcodex-server.service",
-    "/etc/systemd/system/webcodex.service",
-];
+pub(crate) const LEGACY_SERVER_SERVICE_FILES: &[&str] =
+    zxcz_core::legacy_compat::LEGACY_SYSTEM_SERVER_UNIT_PATHS;
 pub(crate) const DEFAULT_LOG_LINES: u32 = 200;
 
 /// Infer whether a systemd unit path belongs to the user or system scope.
@@ -35,8 +33,7 @@ pub(crate) fn infer_service_scope_for_path(path: &Path) -> ServiceScope {
 /// Resolve the default server service unit file and its systemd scope for
 /// lifecycle commands (`status`, `restart`, `stop`, `uninstall`, etc.),
 /// preferring the canonical `zxcz-runner-server.service` and falling back to
-/// existing legacy `webcodex-server.service` / `webcodex.service` installations
-/// across system and user scopes.
+/// existing legacy Server installations across system and user scopes.
 pub(crate) fn resolve_existing_server_service_file_with_scope() -> (PathBuf, ServiceScope) {
     let canonical = PathBuf::from(SERVER_SERVICE_FILE);
     if canonical.exists() {
@@ -49,11 +46,11 @@ pub(crate) fn resolve_existing_server_service_file_with_scope() -> (PathBuf, Ser
         }
     }
     if let Ok(user_dir) = super::profiles::user_systemd_unit_dir() {
-        for name in [
-            SERVER_SERVICE_UNIT,
-            "webcodex-server.service",
-            "webcodex.service",
-        ] {
+        for name in std::iter::once(SERVER_SERVICE_UNIT).chain(
+            zxcz_core::legacy_compat::LEGACY_SERVER_UNITS
+                .iter()
+                .copied(),
+        ) {
             let candidate = user_dir.join(name);
             if candidate.exists() {
                 return (candidate, ServiceScope::User);
@@ -716,7 +713,7 @@ where
             ));
         }
         return Err(install_error_with_rollback(
-            "webcodex Server unit pair",
+            "zxcz Server unit pair",
             error,
             rollback_errors,
         ));
@@ -1037,7 +1034,7 @@ fn install_error_with_rollback(unit: &str, error: String, rollback_errors: Vec<S
 }
 
 fn uninstall_error_with_rollback(error: String, rollback_errors: Vec<String>) -> String {
-    let mut message = format!("uninstallation failed for webcodex Server unit pair: {error}");
+    let mut message = format!("uninstallation failed for zxcz Server unit pair: {error}");
     if !rollback_errors.is_empty() {
         let mut summary = rollback_errors.join("; ");
         if summary.len() > 600 {
@@ -1306,7 +1303,7 @@ pub(crate) fn install_server_unit_pair_with_executor<E: ProcessExecutor>(
             &socket_snapshot,
         );
         return Err(install_error_with_rollback(
-            "webcodex Server unit pair",
+            "zxcz Server unit pair",
             error,
             rollback_errors,
         ));
@@ -1320,10 +1317,10 @@ pub(crate) fn install_server_unit_pair_with_executor<E: ProcessExecutor>(
 pub(crate) const SERVER_CONFLICT_UNITS: &[&str] = &[
     SERVER_SERVICE_UNIT,
     SERVER_SOCKET_UNIT,
-    "webcodex.service",
-    "webcodex.socket",
-    "webcodex-server.service",
-    "webcodex-server.socket",
+    zxcz_core::legacy_compat::LEGACY_SERVER_ALL_UNITS[0],
+    zxcz_core::legacy_compat::LEGACY_SERVER_ALL_UNITS[1],
+    zxcz_core::legacy_compat::LEGACY_SERVER_ALL_UNITS[2],
+    zxcz_core::legacy_compat::LEGACY_SERVER_ALL_UNITS[3],
 ];
 
 #[cfg(unix)]

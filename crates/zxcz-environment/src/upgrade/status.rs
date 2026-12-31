@@ -248,9 +248,9 @@ fn project(
     let mut files = Vec::new();
     for program in &journal.programs {
         let component = match program.name.as_str() {
-            "webcodex" => UpgradeFileComponent::Cli,
-            "webcodex-server" => UpgradeFileComponent::Server,
-            "webcodex-runner" => UpgradeFileComponent::Runner,
+            "zxcz" => UpgradeFileComponent::Cli,
+            "zxcz-server" => UpgradeFileComponent::Server,
+            "zxcz-runner" => UpgradeFileComponent::Runner,
             _ => return Err(invalid_identity()),
         };
         if !files.contains(&component) {

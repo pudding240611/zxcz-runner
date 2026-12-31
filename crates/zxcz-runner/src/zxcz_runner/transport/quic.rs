@@ -84,7 +84,7 @@ fn build_quic_client_crypto(
         .map_err(|e| format!("failed to select rustls protocol versions: {}", e))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    client_crypto.alpn_protocols = vec![quic.alpn.as_bytes().to_vec()];
+    client_crypto.alpn_protocols = zxcz_core::legacy_compat::quic_alpn_protocols(&quic.alpn);
     quinn::crypto::rustls::QuicClientConfig::try_from(client_crypto)
         .map_err(|e| format!("failed to build quinn client crypto: {}", e))
 }

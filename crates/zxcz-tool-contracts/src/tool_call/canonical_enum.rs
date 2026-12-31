@@ -695,7 +695,7 @@ pub enum ToolCall {
         summary_only: bool,
     },
 
-    /// Register an existing directory as a WebCodex project on a selected
+    /// Register an existing directory as a zxcz project on a selected
     /// agent. The Runner validates the path against its own policy, writes a
     /// project registration record `<project_registry_dir>/<id>.toml` atomically, and refreshes its local
     /// Project list. The Server refreshes its cached Project summaries for
@@ -723,7 +723,7 @@ pub enum ToolCall {
     },
 
     /// Unregister one exact Runner project registration using a revision
-    /// observed from `list_projects`. This removes only WebCodex registration
+    /// observed from `list_projects`. This removes only zxcz registration
     /// state; it never deletes the project directory, Git worktree, or branch.
     /// The target deliberately bypasses generic project pre-resolution so a
     /// terminal `already_unregistered` Runner outcome remains representable.
@@ -736,7 +736,7 @@ pub enum ToolCall {
     },
 
     /// Create a new directory on the selected Runner, or explicitly adopt an
-    /// already-existing empty directory, and register it as a WebCodex project.
+    /// already-existing empty directory, and register it as a zxcz project.
     /// The Runner validates the path against its own policy, creates or adopts
     /// the directory (and may add requested template files / git init), writes
     /// a project registration record `<project_registry_dir>/<id>.toml` atomically, and refreshes its local

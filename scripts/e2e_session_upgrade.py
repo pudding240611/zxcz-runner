@@ -53,7 +53,7 @@ def oauth_client(smoke, owner):
 def run(smoke, released, candidate):
     project = "agent:upgrade-runner:fixture"
     smoke.env.update({"WEBCODEX_OAUTH2_ENABLED": "true", "WEBCODEX_OAUTH2_ISSUER": smoke.url})
-    smoke.start_server()
+    smoke.start_server(server_bin="webcodex-server", env_prefix="WEBCODEX")
     check(smoke.post("/api/users/create", {"username": "owner"}, smoke.bootstrap)["success"],
           "could not create test owner")
     owner = smoke.pat("owner", SCOPES + ["account:manage"])

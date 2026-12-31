@@ -13,15 +13,7 @@ const SCAN_ROOTS: &[&str] = &[
     "src", "crates", "scripts", "deploy", "docs", "tests", ".github",
 ];
 
-const ROOT_TEXT_FILES: &[&str] = &[
-    "AGENTS.md",
-    "CONTRIBUTING.md",
-    "Cargo.toml",
-    "Dockerfile",
-    "README.md",
-    "SECURITY.md",
-    ".dockerignore",
-];
+const SKIP_ROOT_ENTRIES: &[&str] = &[".git", ".gitignore", "Cargo.lock", "target"];
 
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf", "zip", "gz", "tar", "woff", "woff2", "ttf",
@@ -110,8 +102,16 @@ fn zero_forbidden_brand_leakage_across_repository() {
             collect_files(&root_abs, &mut files);
         }
     }
-    for root_file in ROOT_TEXT_FILES {
-        let path = manifest_dir.join(root_file);
+    let scan_root_set: BTreeSet<&str> = SCAN_ROOTS.iter().copied().collect();
+    let skip_root_set: BTreeSet<&str> = SKIP_ROOT_ENTRIES.iter().copied().collect();
+    for entry in fs::read_dir(&manifest_dir).expect("read repository root") {
+        let entry = entry.expect("read repository root entry");
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if skip_root_set.contains(name_str.as_ref()) || scan_root_set.contains(name_str.as_ref()) {
+            continue;
+        }
+        let path = entry.path();
         if path.is_file() {
             files.push(path);
         }

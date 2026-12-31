@@ -109,11 +109,11 @@ class Smoke:
             time.sleep(0.2)
         raise AssertionError("temporary Server/Runner readiness deadline exceeded")
 
-    def start_server(self) -> None:
-        env = self.env | {"ZXCZ_ADDR": f"127.0.0.1:{self.port}",
-                          "ZXCZ_DATA": str(self.root / "data"),
-                          "ZXCZ_TOKEN": self.bootstrap}
-        self.server = self.launch("zxcz-server", [], env)
+    def start_server(self, server_bin: str = "zxcz-server", env_prefix: str = "ZXCZ") -> None:
+        env = self.env | {f"{env_prefix}_ADDR": f"127.0.0.1:{self.port}",
+                          f"{env_prefix}_DATA": str(self.root / "data"),
+                          f"{env_prefix}_TOKEN": self.bootstrap}
+        self.server = self.launch(server_bin, [], env)
         self.wait_ready()
 
     def pat(self, username: str, scopes: list[str]) -> str:

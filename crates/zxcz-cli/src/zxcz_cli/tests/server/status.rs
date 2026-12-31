@@ -269,10 +269,7 @@ async fn server_status_connection_failure_reports_unreachable_without_token() {
     handle.join().unwrap();
     assert!(output.contains("HTTP reachable:        no"));
     assert!(output.contains("Server: unreachable"), "{output}");
-    assert!(
-        output.contains("webcodex server run --env-file"),
-        "{output}"
-    );
+    assert!(output.contains("zxcz server run --env-file"), "{output}");
     assert!(output.contains("HTTP error:"));
     assert!(!output.contains(token));
 }
@@ -309,6 +306,66 @@ async fn server_status_non_json_error_reports_status_and_content_type_only() {
 }
 
 #[test]
+fn env_merge_prefers_primary_from_env_file_over_legacy_process_env() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env_file = tmp.path().join("zxcz.env");
+    std::fs::write(
+        &env_file,
+        "ZXCZ_ADDR=127.0.0.1:8181\nZXCZ_TOKEN=file-primary-token\n",
+    )
+    .unwrap();
+    let opts = parse_server_status(&args(&["--env-file", env_file.to_str().unwrap()])).unwrap();
+
+    // Process sets legacy WEBCODEX_ADDR/WEBCODEX_TOKEN; env file sets primary ZXCZ_ADDR/ZXCZ_TOKEN.
+    // Primary key from env file must win over legacy process env, matching Server semantics.
+    let lookup = |key: &str| match key {
+        "WEBCODEX_ADDR" => Some(std::ffi::OsString::from("127.0.0.1:9999")),
+        "WEBCODEX_TOKEN" => Some(std::ffi::OsString::from("env-legacy-token")),
+        _ => None,
+    };
+    let url = crate::zxcz_cli::server::derive_server_status_url_with_env(&opts, lookup).unwrap();
+    assert_eq!(url, "http://127.0.0.1:8181");
+    let token = crate::zxcz_cli::server::resolve_status_token_with_env(&opts, lookup).unwrap();
+    assert_eq!(token.as_deref(), Some("file-primary-token"));
+
+    // Process sets primary ZXCZ_ADDR/ZXCZ_TOKEN: process env wins over env file for the same key.
+    let lookup_primary = |key: &str| match key {
+        "ZXCZ_ADDR" => Some(std::ffi::OsString::from("127.0.0.1:7777")),
+        "ZXCZ_TOKEN" => Some(std::ffi::OsString::from("env-primary-token")),
+        _ => None,
+    };
+    let url =
+        crate::zxcz_cli::server::derive_server_status_url_with_env(&opts, lookup_primary).unwrap();
+    assert_eq!(url, "http://127.0.0.1:7777");
+    let token =
+        crate::zxcz_cli::server::resolve_status_token_with_env(&opts, lookup_primary).unwrap();
+    assert_eq!(token.as_deref(), Some("env-primary-token"));
+}
+
+#[test]
+fn derive_local_server_url_falls_back_to_legacy_webcodex_addr_and_token() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env_file = tmp.path().join("webcodex.env");
+    std::fs::write(
+        &env_file,
+        "WEBCODEX_ADDR=127.0.0.1:8282\nWEBCODEX_TOKEN=legacy-file-token\n",
+    )
+    .unwrap();
+    let url =
+        crate::zxcz_cli::server::derive_local_server_url_with_env(&env_file, |_| None).unwrap();
+    assert_eq!(url, "http://127.0.0.1:8282");
+    let token = crate::zxcz_cli::server::resolve_effective_env_value_with_env(
+        Some(&env_file),
+        "ZXCZ_TOKEN",
+        "WEBCODEX_TOKEN",
+        |_| None,
+    )
+    .unwrap()
+    .map(|(v, _)| v);
+    assert_eq!(token.as_deref(), Some("legacy-file-token"));
+}
+
+#[test]
 fn non_json_error_reports_status_and_content_type_only() {
     let body = "<html>".repeat(500);
     let msg = format_error_body(502, "text/html; charset=utf-8", &body);
@@ -329,4 +386,107 @@ fn token_not_printed_in_json_error() {
     assert!(msg.contains("HTTP 500"));
     assert!(msg.contains("bad request"));
     assert!(!msg.contains("fake-secret"));
+}
+
+#[test]
+fn server_status_env_file_falls_back_to_zxcz_then_webcodex_env_file() {
+    let opts = parse_server_status_with_env(&[], |key| match key {
+        "ZXCZ_ENV_FILE" => Some(std::ffi::OsString::from("/etc/zxcz/custom.env")),
+        "WEBCODEX_ENV_FILE" => Some(std::ffi::OsString::from("/etc/webcodex/legacy.env")),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(
+        opts.env_file,
+        Some(std::path::PathBuf::from("/etc/zxcz/custom.env"))
+    );
+    assert!(opts.env_file_explicit);
+
+    let legacy_opts = parse_server_status_with_env(&[], |key| match key {
+        "WEBCODEX_ENV_FILE" => Some(std::ffi::OsString::from("/etc/webcodex/legacy.env")),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(
+        legacy_opts.env_file,
+        Some(std::path::PathBuf::from("/etc/webcodex/legacy.env"))
+    );
+    assert!(legacy_opts.env_file_explicit);
+}
+
+#[test]
+fn server_status_env_file_rejects_blank_env_var_unless_cli_flag_given() {
+    let err = parse_server_status_with_env(&[], |key| match key {
+        "ZXCZ_ENV_FILE" => Some(std::ffi::OsString::from("   ")),
+        _ => None,
+    })
+    .unwrap_err();
+    assert!(err.contains("ZXCZ_ENV_FILE is set but empty"), "{err}");
+
+    let legacy_err = parse_server_status_with_env(&[], |key| match key {
+        "WEBCODEX_ENV_FILE" => Some(std::ffi::OsString::from("")),
+        _ => None,
+    })
+    .unwrap_err();
+    assert!(
+        legacy_err.contains("WEBCODEX_ENV_FILE is set but empty"),
+        "{legacy_err}"
+    );
+
+    let explicit = parse_server_status_with_env(
+        &args(&["--env-file", "/tmp/explicit.env"]),
+        |key| match key {
+            "ZXCZ_ENV_FILE" => Some(std::ffi::OsString::from("   ")),
+            _ => None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        explicit.env_file,
+        Some(std::path::PathBuf::from("/tmp/explicit.env"))
+    );
+    assert!(explicit.env_file_explicit);
+}
+
+#[test]
+fn server_status_default_env_search_prefers_cwd_zxcz_env_and_resolves_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd_env = dir.path().join("zxcz.env");
+    std::fs::write(&cwd_env, "ZXCZ_ADDR=127.0.0.1:19876\nZXCZ_TOKEN=tok\n").unwrap();
+
+    let opts = parse_server_status_with_env_and_cwd(&[], |_| None, dir.path()).unwrap();
+    assert_eq!(opts.env_file, Some(cwd_env));
+    assert!(!opts.env_file_explicit);
+    let url = zxcz_cli::server::derive_server_status_url(&opts).unwrap();
+    assert_eq!(url, "http://127.0.0.1:19876");
+}
+
+#[test]
+fn server_status_default_env_search_merges_missing_keys_across_candidate_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd_dir = dir.path().join("cwd");
+    let home_dir = dir.path().join("home");
+    std::fs::create_dir_all(&cwd_dir).unwrap();
+    std::fs::create_dir_all(home_dir.join(".zxcz-server")).unwrap();
+
+    let cwd_env = cwd_dir.join("zxcz.env");
+    let home_env = home_dir.join(".zxcz-server/zxcz.env");
+    std::fs::write(&cwd_env, "ZXCZ_TOKEN=cwd-secret-token\n").unwrap();
+    std::fs::write(
+        &home_env,
+        "ZXCZ_ADDR=127.0.0.1:19877\nZXCZ_TOKEN=home-token-should-lose\n",
+    )
+    .unwrap();
+
+    let opts = parse_server_status_with_env_and_cwd(
+        &[],
+        |key| (key == "HOME").then(|| home_dir.as_os_str().to_os_string()),
+        &cwd_dir,
+    )
+    .unwrap();
+    assert_eq!(opts.env_file, Some(cwd_env));
+    let token = zxcz_cli::server::resolve_status_token_with_env(&opts, |_| None).unwrap();
+    assert_eq!(token.as_deref(), Some("cwd-secret-token"));
+    let url = zxcz_cli::server::derive_server_status_url_with_env(&opts, |_| None).unwrap();
+    assert_eq!(url, "http://127.0.0.1:19877");
 }

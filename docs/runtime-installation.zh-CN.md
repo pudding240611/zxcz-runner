@@ -6,12 +6,12 @@ Linux **Runtime** 软件包包含 CLI、Server 和 Runner；**Full** 还包含 D
 
 ## 加入已有主节点
 
-安装匹配本机 Linux 架构及软件包管理器的官方 Runtime 软件包。以项目原有用户运行 CLI，SSH 会话也应使用该用户；不要在配置命令前加 `sudo`。选择系统服务时，流程会单独请求系统授权，同时保留原用户身份。主节点所有者提供此电脑能直接访问的 Server URL，并通过 Desktop 的“添加设备”或 `webcodex environment invite` 创建短期邀请码。Server 的引导凭据和 Tunnel/API Key 应留在其所属电脑上。
+安装匹配本机 Linux 架构及软件包管理器的官方 Runtime 软件包。以项目原有用户运行 CLI，SSH 会话也应使用该用户；不要在配置命令前加 `sudo`。选择系统服务时，流程会单独请求系统授权，同时保留原用户身份。主节点所有者提供此电脑能直接访问的 Server URL，并通过 Desktop 的“添加设备”或 `zxcz environment invite` 创建短期邀请码。Server 的引导凭据和 Tunnel/API Key 应留在其所属电脑上。
 
 在终端中加入，并启用无初始项目的 Runner：
 
 ```text
-webcodex environment configure --join https://server.example --runner --no-project --scope user
+zxcz environment configure --join https://server.example --runner --no-project --scope user
 ```
 
 显式配置时可加上 `--runner-name "SSH worker"`，沿用现有 Runner 显示名称（最多 200 字符，不含 NUL），不改变 Runner 或项目身份。已保存的配置和恢复流程保留原名称。
@@ -23,23 +23,23 @@ webcodex environment configure --join https://server.example --runner --no-proje
 若加入时注册目录，可将 `--no-project` 换成 `--project /home/alice/src/repo`。也可稍后添加：
 
 ```text
-webcodex environment add-project /home/alice/src/repo
-webcodex environment status --json
-webcodex environment doctor --json
+zxcz environment add-project /home/alice/src/repo
+zxcz environment status --json
+zxcz environment doctor --json
 ```
 
-此操作复用同一 Runner 身份。加入不会创建、安装或启动中央 Server；Runtime 内含 `webcodex-server` 不等于授权启用它。直连 URL 与 ChatGPT 的 Tunnel/MCP 连接是不同路径，应填写主节点的 Server 地址，不是 OpenAI 或回环地址。CLI 不会修改监听地址、防火墙或 DNS。ChatGPT 连接由主节点所有者管理。
+此操作复用同一 Runner 身份。加入不会创建、安装或启动中央 Server；Runtime 内含 `zxcz-server` 不等于授权启用它。直连 URL 与 ChatGPT 的 Tunnel/MCP 连接是不同路径，应填写主节点的 Server 地址，不是 OpenAI 或回环地址。CLI 不会修改监听地址、防火墙或 DNS。ChatGPT 连接由主节点所有者管理。
 
-若设置中断，以同一用户执行 `webcodex environment resume`。需要邀请码时可提供 `--code-stdin`。只有明确进入替换邀请码的恢复路径才使用 `--new-pairing-code`；不要重新创建其他环境、更换已保存的 Server 地址，也不要假设已消费的一次性邀请码能够重放。没有新增 Runtime 专属的凭据或身份存储。
+若设置中断，以同一用户执行 `zxcz environment resume`。需要邀请码时可提供 `--code-stdin`。只有明确进入替换邀请码的恢复路径才使用 `--new-pairing-code`；不要重新创建其他环境、更换已保存的 Server 地址，也不要假设已消费的一次性邀请码能够重放。没有新增 Runtime 专属的凭据或身份存储。
 
 ## 查看与更新已安装的软件包
 
 使用软件包自带的 CLI，以配置该 Environment 的同一原用户运行：
 
 ```text
-webcodex environment update status --json
-webcodex environment update check --json
-webcodex environment update download --version VERSION --json
+zxcz environment update status --json
+zxcz environment update check --json
+zxcz environment update download --version VERSION --json
 ```
 
 将 `VERSION` 换成已发布的稳定版本。`status` 读取本地状态，`check` 查询发行元数据，`download` 校验已发布的哈希与来源并保存候选安装程序。这些命令不替换程序、不重启服务，也不要求交互终端。下载候选包不等于已经更新。
@@ -51,7 +51,7 @@ webcodex environment update download --version VERSION --json
 Linux 上符合条件的软件包，可在真实终端中应用，例如分配了 TTY 的 SSH 会话：
 
 ```text
-webcodex environment update apply --version VERSION --yes
+zxcz environment update apply --version VERSION --yes
 ```
 
 原用户保持非特权身份；已有受信安装辅助程序获得系统 sudo 授权。`--yes` 确认此次具体应用，但不能取消 TTY 或系统授权要求。非交互 `apply`、`resume`、`rollback` 会在打开更新存储或准备服务之前失败。此无界面入口不支持 macOS 和 Windows 的应用更新。Runtime 目前面向 Linux；其他平台使用已有原生或手动路径。
@@ -59,9 +59,9 @@ webcodex environment update apply --version VERSION --yes
 运行中的工作、无法确认任务状态、缺少软件包工具、不支持的安装、未经验证的候选包或未结束的操作，都可能阻止应用。辅助程序的启动确认不等于安装成功。请查看规范结果：
 
 ```text
-webcodex environment update status --json
-webcodex environment update resume --operation-id OPERATION_ID --yes
-webcodex environment update rollback --operation-id OPERATION_ID --yes
+zxcz environment update status --json
+zxcz environment update resume --operation-id OPERATION_ID --yes
+zxcz environment update rollback --operation-id OPERATION_ID --yes
 ```
 
 恢复时使用 `view.upgrade.operation_id` 报告的准确已保存 UUID，在 Linux TTY 中以原用户操作其环境。这些命令复用已有 Environment 完成/回滚保护，不会启动第二个安装程序，也不会推断不确定的替换可以安全重试。需要恢复时保留日志与私有备份。更新只影响本机已安装软件包及其拥有的环境，不会通过连接升级远端中央 Server 或其他 Runner。原生安装与恢复仍需完成上方链接中的平台验收。
@@ -70,6 +70,6 @@ webcodex environment update rollback --operation-id OPERATION_ID --yes
 
 升级后，在原客户端使用原 Session ID 或 Ref 即可继续工作，包括已授权的 OAuth 客户端。直接从 v0.5.0 升级和经 v0.5.1 升级均无需额外操作。
 
-v0.5.0 未保存 Project 注册身份。原所有者首次在活动 Session 上发起实时请求时，WebCodex 校验当前 Project 权限，将原 Project ID 对应的在线注册身份写入 SQLite，然后继续处理同一请求。历史、消息、Todo、验证记录和 Session 配置均保留。已有绑定仍须匹配，已关闭的 Session 保持关闭。旧 Job、Shell 和在途请求沿用各自的恢复规则。
+v0.5.0 未保存 Project 注册身份。原所有者首次在活动 Session 上发起实时请求时，zxcz-runner 校验当前 Project 权限，将原 Project ID 对应的在线注册身份写入 SQLite，然后继续处理同一请求。历史、消息、Todo、验证记录和 Session 配置均保留。已有绑定仍须匹配，已关闭的 Session 保持关闭。旧 Job、Shell 和在途请求沿用各自的恢复规则。
 
 原所有者也可省略 Recorder，调用 `read_session_summary`、`list_session_messages` 读取历史，或直接关闭 Session。若未保存 ID，可用完整的 Project ID 调用 `list_sessions`。Server 重启后需要 Runner 注册以重新确认归属。若 Server 仍持有可验证的 Runner 归属，Runner 离线期间也可读取历史或关闭 Session。

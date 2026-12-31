@@ -48,7 +48,7 @@ fn native_preflight_checks_current_config_without_network_or_registry_mutation()
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "WebCodex Runner configuration valid"
+        "zxcz-runner configuration valid"
     );
     assert!(output.stderr.is_empty());
     assert!(!registry.exists());

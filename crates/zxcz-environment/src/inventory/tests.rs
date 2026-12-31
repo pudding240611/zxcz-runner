@@ -562,7 +562,7 @@ fn unknown_server_working_directory_preserves_relative_keys_without_inventing_lo
     );
     assert_eq!(
         entry(&managed, "server.database").configured_path.as_ref(),
-        Some(&config.parent().unwrap().join("relative-data/webcodex.db"))
+        Some(&config.parent().unwrap().join("relative-data/zxcz.db"))
     );
     let absolute = temp.path().join("absolute-data");
     std::fs::create_dir(&absolute).unwrap();

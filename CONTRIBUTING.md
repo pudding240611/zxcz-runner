@@ -1,10 +1,10 @@
-# Contributing to WebCodex
+# Contributing to zxcz-runner
 
 Contributions are welcome, including bug reports, documentation improvements,
-focused fixes, and new capabilities that fit WebCodex's current product
+focused fixes, and new capabilities that fit zxcz-runner's current product
 direction.
 
-Contributions created with WebCodex itself or with other coding agents are also
+Contributions created with zxcz-runner itself or with other coding agents are also
 welcome. The contributor remains responsible for reviewing the resulting diff,
 validating the change, and making sure no credentials or machine-private data
 are included.
@@ -32,7 +32,7 @@ For bugs and interoperability problems, include when available:
 
 - **Observed behavior and impact:** what action, tool, UI, or workflow failed,
   what actually happened, and whether it blocks or degrades normal work.
-- **Environment:** the WebCodex version or commit; Server and Runner operating
+- **Environment:** the zxcz-runner version or commit; Server and Runner operating
   systems; whether Server and Runner builds are aligned if known; the client or
   Host in use, such as ChatGPT, Codex, Claude, Gemini, Grok, CLI, Desktop, or
   WebUI; and the authentication mode. Add browser, proxy, SSH, sandbox, or other
@@ -64,7 +64,7 @@ An agent-authored issue should also:
   or test evidence**, or **reported by a user and not independently reproduced**;
 - never invent missing environment details, reproduction results, or a root
   cause merely to make the report look complete;
-- identify the inspected WebCodex commit and relevant files when source review
+- identify the inspected zxcz-runner commit and relevant files when source review
   materially supports the report;
 - label a root cause as suspected unless the evidence actually establishes it;
 - stop after reasonable, focused diagnostics instead of delaying a useful issue
@@ -84,7 +84,7 @@ A useful self-service workflow is:
 1. Update to current `main` and confirm the problem still reproduces.
 2. Capture the smallest safe reproduction and exact error evidence.
 3. Create a focused fix branch.
-4. Inspect the relevant implementation and tests. Using WebCodex itself or another
+4. Inspect the relevant implementation and tests. Using zxcz-runner itself or another
    coding agent for this work is welcome.
 5. Make the smallest coherent fix and add a regression test when practical.
 6. Run the smallest relevant validation, then dogfood the real affected workflow
@@ -111,10 +111,10 @@ For the basic Rust/source toolchain and dogfood build, see
 6. Review the final diff and worktree state before committing.
 
 For repository testing guidance, see [docs/TESTING.md](docs/TESTING.md). When using
-a connected WebCodex runtime to do the work, follow
+a connected zxcz-runner runtime to do the work, follow
 [docs/CODING_WORKFLOW.md](docs/CODING_WORKFLOW.md) for its tools and closeout.
 That runtime workflow does not require contributors using other hosts to create
-a WebCodex Workflow Session or call WebCodex tools.
+a zxcz-runner Workflow Session or call zxcz-runner tools.
 
 For documentation-only changes, run `python3 scripts/check_markdown_links.py`
 and `git diff --check`, then review changed commands, anchors, and claims against

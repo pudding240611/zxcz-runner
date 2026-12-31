@@ -10,7 +10,8 @@ use salvo::prelude::{Request, Response};
 use sha2::{Digest, Sha256};
 
 pub(crate) const MCP_SESSION_HEADER: &str = "mcp-session-id";
-pub(crate) const CLIENT_WINDOW_HEADER: &str = "x-webcodex-client-window";
+pub(crate) const CLIENT_WINDOW_HEADER: &str = "x-zxcz-client-window";
+pub(crate) const LEGACY_CLIENT_WINDOW_HEADER: &str = "x-webcodex-client-window";
 const OPENAI_CONVERSATION_HEADER: &str = "openai-conversation-id";
 const WINDOW_COOKIE: &str = "webcodex_window";
 const WINDOW_COOKIE_MAX_AGE_SECS: i64 = 60 * 60 * 24 * 90;
@@ -130,8 +131,11 @@ fn metadata_window_id<'a>(
     valid.map(Some).ok_or(INVALID_MCP_WINDOW)
 }
 
-fn explicit_window_header(req: &Request) -> Result<Option<&str>, &'static str> {
-    let mut values = req.headers().get_all(CLIENT_WINDOW_HEADER).iter();
+fn parse_single_window_header<'a>(
+    req: &'a Request,
+    header_name: &str,
+) -> Result<Option<&'a str>, &'static str> {
+    let mut values = req.headers().get_all(header_name).iter();
     let Some(value) = values.next() else {
         return Ok(None);
     };
@@ -147,6 +151,12 @@ fn explicit_window_header(req: &Request) -> Result<Option<&str>, &'static str> {
         return Err(INVALID_MCP_WINDOW);
     }
     Ok(Some(raw))
+}
+
+fn explicit_window_header(req: &Request) -> Result<Option<&str>, &'static str> {
+    let primary = parse_single_window_header(req, CLIENT_WINDOW_HEADER)?;
+    let legacy = parse_single_window_header(req, LEGACY_CLIENT_WINDOW_HEADER)?;
+    Ok(primary.or(legacy))
 }
 
 fn scoped_mcp_window(
@@ -358,6 +368,47 @@ mod tests {
             HeaderValue::from_bytes(&[0xff]).unwrap(),
         );
         assert!(explicit_window_header(&request).is_err());
+    }
+
+    #[test]
+    fn canonical_window_header_takes_precedence_over_legacy_fallback() {
+        let mut primary_only = Request::new();
+        primary_only
+            .headers_mut()
+            .append(CLIENT_WINDOW_HEADER, HeaderValue::from_static("win-zxcz-1"));
+        assert_eq!(
+            explicit_window_header(&primary_only).unwrap(),
+            Some("win-zxcz-1")
+        );
+
+        let mut legacy_only = Request::new();
+        legacy_only.headers_mut().append(
+            LEGACY_CLIENT_WINDOW_HEADER,
+            HeaderValue::from_static("win-legacy-1"),
+        );
+        assert_eq!(
+            explicit_window_header(&legacy_only).unwrap(),
+            Some("win-legacy-1")
+        );
+
+        let mut both = Request::new();
+        both.headers_mut()
+            .append(CLIENT_WINDOW_HEADER, HeaderValue::from_static("win-zxcz-1"));
+        both.headers_mut().append(
+            LEGACY_CLIENT_WINDOW_HEADER,
+            HeaderValue::from_static("win-legacy-1"),
+        );
+        assert_eq!(explicit_window_header(&both).unwrap(), Some("win-zxcz-1"));
+
+        let mut malformed_legacy = Request::new();
+        malformed_legacy
+            .headers_mut()
+            .append(CLIENT_WINDOW_HEADER, HeaderValue::from_static("win-zxcz-1"));
+        malformed_legacy.headers_mut().append(
+            LEGACY_CLIENT_WINDOW_HEADER,
+            HeaderValue::from_static("invalid/legacy"),
+        );
+        assert!(explicit_window_header(&malformed_legacy).is_err());
     }
 
     #[test]

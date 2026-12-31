@@ -345,7 +345,7 @@ fn uninstall_controller_service(service_file: &Path, confirm: bool) -> Result<St
 fn parse_controller_project_command(args: &[String]) -> Result<ControllerCommand, String> {
     let Some(action) = args.first().map(String::as_str) else {
         return Err(
-            "Usage: webcodex controller project <list|register|remove> [TARGET] [--config PATH] [--user-token-file PATH] [--json]"
+            "Usage: zxcz controller project <list|register|remove> [TARGET] [--config PATH] [--user-token-file PATH] [--json]"
                 .to_string(),
         );
     };
@@ -418,21 +418,36 @@ pub(crate) fn default_controller_config_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --config PATH".to_string())?;
-    Ok(home.join(".config/webcodex/controller.toml"))
+    let primary = home.join(".zxcz-runner/controller.toml");
+    let legacy = home.join(".config/webcodex/controller.toml");
+    if !primary.exists() && legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(primary)
 }
 
 fn default_controller_environment_path() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --environment-file PATH".to_string())?;
-    Ok(home.join(".config/webcodex/controller.env"))
+    let primary = home.join(".zxcz-runner/controller.env");
+    let legacy = home.join(".config/webcodex/controller.env");
+    if !primary.exists() && legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(primary)
 }
 
 fn default_controller_service_file() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set; pass --service-file PATH".to_string())?;
-    Ok(home.join(".config/systemd/user/webcodex-controller.service"))
+    let primary = home.join(".config/systemd/user/zxcz-controller.service");
+    let legacy = home.join(".config/systemd/user/webcodex-controller.service");
+    if !primary.exists() && legacy.exists() {
+        return Ok(legacy);
+    }
+    Ok(primary)
 }
 
 fn absolute_path(path: &Path) -> Result<PathBuf, String> {
@@ -648,25 +663,34 @@ fn validate_config(cfg: &ControllerConfig) -> Result<(), String> {
 fn existing_service_conflicts(config: &ControllerConfig) -> Vec<String> {
     let mut conflicts = Vec::new();
     if config.server.is_local() {
-        let service = super::query_systemd_service_status(super::SERVER_SERVICE_UNIT);
-        let socket = super::query_systemd_socket_status(super::SERVER_SOCKET_UNIT);
-        if service.active == "active" {
-            conflicts.push(super::SERVER_SERVICE_UNIT.to_string());
-        }
-        if socket.active == "active" {
-            conflicts.push(super::SERVER_SOCKET_UNIT.to_string());
+        for scope in [crate::ServiceScope::User, crate::ServiceScope::System] {
+            for unit in [
+                super::SERVER_SERVICE_UNIT,
+                "webcodex-server.service",
+                "webcodex.service",
+            ] {
+                if super::query_systemd_service_status_for_scope(scope, unit).active == "active" {
+                    conflicts.push(format!("{unit} ({})", scope.as_str()));
+                }
+            }
+            for unit in [
+                super::SERVER_SOCKET_UNIT,
+                "webcodex-server.socket",
+                "webcodex.socket",
+            ] {
+                if super::query_systemd_socket_status_for_scope(scope, unit).active == "active" {
+                    conflicts.push(format!("{unit} ({})", scope.as_str()));
+                }
+            }
         }
     }
     if config.runner.enabled {
         for scope in [crate::ServiceScope::User, crate::ServiceScope::System] {
-            let status =
-                super::query_systemd_service_status_for_scope(scope, super::RUNNER_SERVICE_UNIT);
-            if status.active == "active" {
-                conflicts.push(format!(
-                    "{} ({})",
-                    super::RUNNER_SERVICE_UNIT,
-                    scope.as_str()
-                ));
+            for unit in [super::RUNNER_SERVICE_UNIT, "webcodex-runner.service"] {
+                let status = super::query_systemd_service_status_for_scope(scope, unit);
+                if status.active == "active" {
+                    conflicts.push(format!("{unit} ({})", scope.as_str()));
+                }
             }
         }
     }
@@ -716,12 +740,10 @@ fn configured_server_url(config: &ControllerConfig) -> Result<String, String> {
 
 #[cfg(unix)]
 fn server_token(env_file: &Path) -> Result<Option<String>, String> {
-    if let Ok(value) = std::env::var("ZXCZ_TOKEN") {
-        if !value.trim().is_empty() {
-            return Ok(Some(value));
-        }
-    }
-    super::read_env_file_value(env_file, "ZXCZ_TOKEN")
+    Ok(
+        super::server::resolve_effective_env_value(Some(env_file), "ZXCZ_TOKEN", "WEBCODEX_TOKEN")?
+            .map(|(token, _)| token),
+    )
 }
 
 fn runner_view(path: &Path) -> Result<RunnerConfigView, String> {
@@ -1098,12 +1120,30 @@ fn render_default_config() -> Result<String, String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "HOME is not set".to_string())?;
+    let server_env = {
+        let primary = home.join(".zxcz-server/zxcz.env");
+        let legacy = home.join(".config/webcodex/webcodex.env");
+        if !primary.exists() && legacy.exists() {
+            legacy
+        } else {
+            primary
+        }
+    };
+    let runner_cfg = {
+        let primary = home.join(".zxcz-runner/runner.toml");
+        let legacy = home.join(".config/webcodex/runner.toml");
+        if !primary.exists() && legacy.exists() {
+            legacy
+        } else {
+            primary
+        }
+    };
     toml::to_string_pretty(&ControllerConfig {
         version: 1,
         controller: ControllerSettings::default(),
         server: ServerSettings {
             mode: ServerMode::Local,
-            env_file: Some(home.join(".config/webcodex/webcodex.env")),
+            env_file: Some(server_env),
             url: None,
             enabled: None,
             interface: None,
@@ -1113,7 +1153,7 @@ fn render_default_config() -> Result<String, String> {
         runner: RunnerSettings {
             user_token_file: None,
             enabled: true,
-            config: home.join(".config/webcodex/runner.toml"),
+            config: runner_cfg,
         },
         tunnel: None,
     })
@@ -1495,7 +1535,7 @@ async fn run_controller(config_path: &Path) -> Result<(), String> {
         return Err(error);
     }
     log_line(&runtime.log, "controller", "ready");
-    println!("WebCodex Controller is ready.");
+    println!("zxcz Controller is ready.");
     println!("Control socket: {}", socket.display());
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -1704,10 +1744,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = (config, service_file, user_token_file);
-                Err(
-                    "webcodex controller tui is currently supported only on WSL/Linux/Unix"
-                        .to_string(),
-                )
+                Err("zxcz controller tui is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Init { config, overwrite } => {
@@ -1775,7 +1812,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = config;
-                Err("webcodex controller is currently supported only on WSL/Linux/Unix".to_string())
+                Err("zxcz controller is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Install {
@@ -1862,7 +1899,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = (config, service_file, service, as_json);
-                Err("webcodex controller is currently supported only on WSL/Linux/Unix".to_string())
+                Err("zxcz controller is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Stop {
@@ -1932,7 +1969,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = (socket, component);
-                Err("webcodex controller is currently supported only on WSL/Linux/Unix".to_string())
+                Err("zxcz controller is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Logs {
@@ -1990,7 +2027,7 @@ pub(crate) async fn run_controller_command(command: ControllerCommand) -> Result
             #[cfg(not(unix))]
             {
                 let _ = (config, service_file, lines, follow);
-                Err("webcodex controller is currently supported only on WSL/Linux/Unix".to_string())
+                Err("zxcz controller is currently supported only on WSL/Linux/Unix".to_string())
             }
         }
         ControllerCommand::Uninstall {

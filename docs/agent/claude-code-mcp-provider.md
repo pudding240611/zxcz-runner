@@ -1,7 +1,7 @@
 # Claude Code MCP provider (experimental)
 
-`webcodex-runner` can use `claude mcp serve` for one allowlisted, single-call
-search capability while WebCodex remains the online MCP/API, authorization,
+`zxcz-runner` can use `claude mcp serve` for one allowlisted, single-call
+search capability while zxcz-runner remains the online MCP/API, authorization,
 session, project, permission, timeout, and audit boundary.
 
 This provider is experimental, disabled by default, and not recommended for
@@ -33,21 +33,21 @@ project process start the provider performs MCP `initialize`, sends
 available only when its configured tool name is present and the discovered
 input schema contains all fields required by the adapter. Use the names exposed
 by the installed Claude Code version. This ordinary routing path never executes
-WebCodex file writes or edits.
+zxcz-runner file writes or edits.
 
 Strategies:
 
-- `native` — existing WebCodex execution only; this is the default.
+- `native` — existing zxcz-runner execution only; this is the default.
 - `claude_code` — return a structured provider error when Claude is disabled,
   missing, incompatible, or fails.
 - `claude_code_then_native` — use Claude first. Searches may fall back to the
   existing bounded Native `rg`/`grep` command after failure. Because configured
-  provider routing exposes only read-only search, it never routes a WebCodex
+  provider routing exposes only read-only search, it never routes a zxcz-runner
   write to Claude and has no uncertain-write state.
 
 Claude Code builds do not necessarily expose a search tool. The real smoke with
 Claude Code 2.1.220 exposed `Edit` but no schema-compatible search tool. This
-does not disable WebCodex search when using `native` or `claude_code_then_native`:
+does not disable zxcz-runner search when using `native` or `claude_code_then_native`:
 the latter falls back to the existing bounded Native `rg`/`grep` command. Strict
 `claude_code` strategy instead returns a capability error when no mapped search
 tool is available. Ordinary search routing does not use Claude's `Bash` tool and
@@ -60,7 +60,7 @@ child stderr, and terminates a timed-out child so a late request cannot keep
 running. The next
 call starts a fresh child lazily. It passes only a small environment allowlist
 needed for executable lookup, locale, temporary files, and Claude's local
-configuration. It does not inherit API-key or WebCodex credential variables.
+configuration. It does not inherit API-key or zxcz-runner credential variables.
 
 The search adapter normalizes provider output into project-relative records.
 A recognized, completed response with no records uses search exit status 1, so
@@ -70,18 +70,18 @@ or otherwise untrusted path fails with a bounded provider error (or uses the
 configured Native fallback); it is never silently converted into an empty
 successful search.
 
-WebCodex `read_files` always keeps its Native file-read implementation in ordinary
+zxcz-runner `read_files` always keeps its Native file-read implementation in ordinary
 provider routing. That routing path does not discover, map, or call Claude's
 `Read` tool.
 
-Claude tools remain an agent-internal implementation detail. WebCodex builds
+Claude tools remain an agent-internal implementation detail. zxcz-runner builds
 its public MCP `tools/list`, runtime registry, and OAuth policy from the static
-WebCodex tool definitions only. The retired GPT Actions/OpenAPI adapter is not
+zxcz-runner tool definitions only. The retired GPT Actions/OpenAPI adapter is not
 part of the current public surface; see the [compatibility policy](../compatibility-policy.md).
 Claude `tools/list` output is never
 inserted into those registries. A Claude upgrade may therefore add `Read`,
 `Bash`, `Write`, `Edit`, or other names to provider discovery without making
-any of them visible to an external WebCodex client. Public names and input
+any of them visible to an external zxcz-runner client. Public names and input
 schemas, including `read_files` and `edit_project_files`, are identical
 with the provider disabled or enabled.
 
@@ -112,7 +112,7 @@ result, and network I/O occurs after the provider state lock has been released.
 the same config path without disconnecting the agent:
 
 ```bash
-sudo systemctl reload webcodex-runner
+sudo systemctl reload zxcz-runner
 ```
 
 The generated unit maps this to `SIGHUP`. A valid reload atomically replaces
@@ -146,7 +146,7 @@ The opt-in process-level smoke exercises the real Server-to-Agent dispatch and
 Unix signal path:
 
 ```bash
-WEBCODEX_E2E_AGENT_RELOAD=1 \
+ZXCZ_E2E_AGENT_RELOAD=1 \
 ./scripts/test-runner-config-reload-e2e.sh
 ```
 
@@ -186,7 +186,7 @@ fallback. Strict `claude_code` mode records `selected_provider=claude_code`,
 compatible search tool is mapped.
 
 All provider strings are allowlisted or bounded, discovered names are sorted,
-deduplicated, and capped at 64, and only the configured WebCodex capability
+deduplicated, and capped at 64, and only the configured zxcz-runner capability
 key (`search_project_text`, with `edit_file` accepted from older Runners for
 mixed-version compatibility) is accepted by the server. Provider status never
 contains environment variables, authentication data, Claude configuration,
@@ -200,15 +200,15 @@ It does not call a tool, read a project file, run Bash, install Claude, log in,
 or start a model conversation:
 
 ```bash
-WEBCODEX_PROBE_CLAUDE_PROVIDER=1 \
-cargo test -p webcodex-runner --bin webcodex-runner opt_in_real_claude_mcp_probe -- --nocapture
+ZXCZ_PROBE_CLAUDE_PROVIDER=1 \
+cargo test -p zxcz-runner --bin zxcz-runner opt_in_real_claude_mcp_probe -- --nocapture
 ```
 
 The default test suite uses a standalone fake stdio MCP server. A real local
 smoke check is opt-in:
 
 ```bash
-WEBCODEX_TEST_CLAUDE_MCP=1 cargo test -p webcodex-runner --bin webcodex-runner opt_in_real_claude_mcp_smoke -- --nocapture
+ZXCZ_TEST_CLAUDE_MCP=1 cargo test -p zxcz-runner --bin zxcz-runner opt_in_real_claude_mcp_smoke -- --nocapture
 ```
 
 This search-only smoke test prints a bounded tool/schema inventory, resolves a
@@ -221,7 +221,7 @@ Claude `Edit`.
 The full server/agent path is also opt-in:
 
 ```bash
-WEBCODEX_E2E_CLAUDE_PROVIDER=1 \
+ZXCZ_E2E_CLAUDE_PROVIDER=1 \
 ./scripts/test-claude-provider-e2e.sh
 ```
 

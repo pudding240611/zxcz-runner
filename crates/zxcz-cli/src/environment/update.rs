@@ -6,7 +6,7 @@ use zxcz_environment::{EnvironmentStore, NativeEnvironment, UpgradeTarget};
 
 mod launcher;
 
-const USAGE: &str = "webcodex environment update <COMMAND>\n\nstatus\ncheck\ndownload --version VERSION\napply --version VERSION --yes\nresume --operation-id ID --yes\nrollback --operation-id ID --yes\n\nAll commands accept --environment-dir PATH and --json.\nLinux apply/resume/rollback require an interactive terminal and system sudo authorization.\nOnly a verified official Full or Linux Runtime installation is eligible. Full contains Desktop, CLI, Server and Runner; Runtime contains CLI, Server and Runner. Package flavor is preserved; bare Runner, source, npm and custom installations use the manual release path.\nmacOS and Windows headless application is not supported by this entry point.\nThis updates only this machine; remote Runners are unchanged.\n";
+const USAGE: &str = "zxcz environment update <COMMAND>\n\nstatus\ncheck\ndownload --version VERSION\napply --version VERSION --yes\nresume --operation-id ID --yes\nrollback --operation-id ID --yes\n\nAll commands accept --environment-dir PATH and --json.\nLinux apply/resume/rollback require an interactive terminal and system sudo authorization.\nOnly a verified official Full or Linux Runtime installation is eligible. Full contains Desktop, CLI, Server and Runner; Runtime contains CLI, Server and Runner. Package flavor is preserved; bare Runner, source, npm and custom installations use the manual release path.\nmacOS and Windows headless application is not supported by this entry point.\nThis updates only this machine; remote Runners are unchanged.\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {

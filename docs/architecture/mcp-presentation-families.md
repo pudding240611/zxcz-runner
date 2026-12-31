@@ -1,7 +1,7 @@
 # MCP display projection families
 
 `src/mcp/presentation/registry.rs` is the single immutable inventory for the
-existing eight tool names with bounded `webcodex/presentation` metadata. It
+existing eight tool names with bounded `zxcz/presentation` metadata. It
 replaces a support-name predicate followed by a second string dispatch. Entries
 pair exact tool names and pure `fn(&str, &Value) -> Option<Value>` projectors.
 There is no wildcard, user registration, allocation of a registry, lock or RPC.
@@ -27,7 +27,7 @@ unchanged. Projection does not filter away failed tool results; uncertainty and
 exact Job identity remain visible according to the existing field allowlist.
 
 The renderer borrows output read-only. Attachment writes only the existing
-`_meta["webcodex/presentation"]` key, preserving structuredContent, content,
+`_meta["zxcz/presentation"]` key, preserving structuredContent, content,
 isError and unrelated metadata. It does not gain access to ToolRuntime, Session,
 credentials, execution, retry control or canonical audit. The 8-item diagnostic
 budget is shared with failed tests; text remains Unicode-safe and bounded. Summary

@@ -90,7 +90,7 @@ The following code is retained for concrete consumers:
 | `upgrade/windows_package.rs` | The current Windows installer owns `Fresh`, `Legacy`, `Unconfigured`, and `Environment` classification. Official v0.4.3 `Legacy` and `Unconfigured` share sealed package receipts, backups and rollback; classification grants no service or data-migration authority. |
 | Desktop schema-1 state, backup recovery and saved Runner identity recovery | These readers preserve v0.4.3 Desktop state as well as v0.4.6; losing them can discard saved projects or associate an old local Runtime with a different Runner. |
 | Desktop `secrets/tunnel-config.json` and its singleton-to-profile conversion | Both the schema-2 profile catalog and the older singleton reader shipped in v0.4.6. Non-persistent runtimes still use this store. |
-| Environment `tunnel.json` and private per-profile `webcodex.env` | v0.4.6 records contain `profile_id/installed/started` without `host_mode`. Missing owner mode must remain standalone, not silently become embedded. |
+| Environment `tunnel.json` and private per-profile `zxcz.env` | v0.4.6 records contain `profile_id/installed/started` without `host_mode`. Missing owner mode must remain standalone, not silently become embedded. |
 | Workflow Session snapshots and historical context-revision decoding | Stable retained history has an actual disk consumer. Tool renames do not authorize rewriting Sessions, Jobs, replay IDs, or audit history. |
 | Update metadata absence and unsupported-format handling | A release or development build without verified installer metadata must not be treated as a safe automatic installation candidate. |
 | Retired-config rejection and sensitive-path exclusions | Reject retired authority/registry settings before use; do not silently select a different default. Old secret/config paths stay protected even when discovery is retired. |
@@ -108,7 +108,7 @@ v0.5 uses the native Rust Tunnel implementation. Replacing the external client's
 execution/downloader/doctor path does not retire the stable configuration and
 service ownership that previously launched it. The external implementation was
 already removed by [#914](https://github.com/yyjeqhc/webcodex/pull/914); keeping
-`standalone` means a separately managed native `webcodex-tunnel` lifecycle,
+`standalone` means a separately managed native `zxcz-tunnel` lifecycle,
 not retaining the official external `tunnel-client` implementation.
 
 For existing profiles:
@@ -141,7 +141,7 @@ The existing CLI can configure the missing profile in the **same** Environment
 using its **original** profile ID and Tunnel credentials:
 
 ```text
-webcodex environment configure-tunnel ORIGINAL_PROFILE \
+zxcz environment configure-tunnel ORIGINAL_PROFILE \
   --environment-dir ORIGINAL_ENVIRONMENT \
   --host standalone \
   --credentials-file PROTECTED_CREDENTIALS_JSON
@@ -172,7 +172,7 @@ PDF-only implementation and projection branches are removed together.
 
 Keep the generic reader's exact grant, Project/path/size/SHA binding, bounded
 range reads, stale-content rejection, and App-only admission. The Work Result
-PDF metadata path (`work_result_files` / `webcodex/pdfChunk`) remains a current consumer;
+PDF metadata path (`work_result_files` / `zxcz/pdfChunk`) remains a current consumer;
 its similar name does not make it part of the retired tool.
 
 Earlier completed v0.5 pruning removed historical model aliases, App URI

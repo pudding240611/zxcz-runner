@@ -1,0 +1,63 @@
+# systemd unit for the zxcz server.
+#
+# Copy to /etc/systemd/system/zxcz-runner-server.service.
+# If upgrading from a legacy webcodex-server / webcodex unit or an existing
+# user-scope Server unit, stop, disable, and remove any conflicting units in
+# BOTH system scope and the invoking user's `--user` scope first (or run
+# `zxcz server uninstall`) so they do not conflict on the listen address or
+# block `zxcz server install`:
+#   sudo systemctl disable --now webcodex-server.service webcodex-server.socket webcodex.service webcodex.socket
+#   sudo rm -f /etc/systemd/system/webcodex-server.service /etc/systemd/system/webcodex-server.socket /etc/systemd/system/webcodex.service /etc/systemd/system/webcodex.socket
+#   systemctl --user disable --now zxcz-runner-server.service zxcz-runner-server.socket webcodex-server.service webcodex-server.socket webcodex.service webcodex.socket
+#   rm -f ~/.config/systemd/user/zxcz-runner-server.service ~/.config/systemd/user/zxcz-runner-server.socket ~/.config/systemd/user/webcodex-server.service ~/.config/systemd/user/webcodex-server.socket ~/.config/systemd/user/webcodex.service ~/.config/systemd/user/webcodex.socket
+#   systemctl --user daemon-reload
+# Then reload and start the zxcz unit:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now zxcz-runner-server
+#
+# The server is a zero-project-config relay: it does NOT read a projects.toml
+# for runtime project discovery. Projects are registered by agents as
+# agent:<client_id>:<project_id>. Do not restore PROJECTS_CONFIG as the runtime
+# project source.
+#
+# Keep the server bound to 127.0.0.1 behind a reverse proxy that terminates
+# TLS. ZXCZ_TOKEN is the application-layer gate; TLS is the transport gate.
+
+[Unit]
+Description=zxcz runtime server (zero-config relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zxcz
+Group=zxcz
+
+# Runtime data lives here (SQLite DB and durable runtime state). Persistent.
+# Because ProtectHome=true is enabled below, set ZXCZ_DATA=/var/lib/zxcz in
+# /etc/zxcz/zxcz.env (do not rely on ~/.zxcz-server under a hardened system unit).
+StateDirectory=zxcz
+WorkingDirectory=/opt/zxcz
+
+# Load secrets + public URL inside `zxcz-server` via `--env-file` (chmod 0640,
+# owner root:zxcz) rather than systemd `EnvironmentFile=` so `ld.so` never parses
+# untrusted `LD_*` variables before `pre_main_hardening()` runs.
+# See deploy/zxcz.env.example for the full set (ZXCZ_* variables only).
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH
+ExecStart=/opt/zxcz/zxcz-server --env-file /etc/zxcz/zxcz.env
+
+# Sensible defaults; override in the env file if needed.
+Environment=RUST_LOG=info
+
+Restart=always
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/zxcz
+
+[Install]
+WantedBy=multi-user.target

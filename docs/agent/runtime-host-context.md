@@ -5,20 +5,20 @@ Status: implemented in the runtime/Runner contract; host-specific dogfood config
 This note defines the bounded Runner-registration host context that helps a
 model or operator choose the right execution path for a known machine.
 
-The need is practical rather than a new inventory system. WebCodex already knows
+The need is practical rather than a new inventory system. zxcz-runner already knows
 which Runner is online, what it can do, which projects it owns, and its live
 build/process state. What it cannot currently express is stable local knowledge
 such as:
 
-- one Runner is running on the same host as the WebCodex Server, so Server
+- one Runner is running on the same host as the zxcz-server, so Server
   operations should normally use that Runner directly instead of first trying
   SSH back into the same machine;
 - one development host normally sends Internet traffic through its host proxy,
-  while campus/internal destinations are intentionally direct;
+  while internal/private destinations are intentionally direct;
 - a host is primarily a high-performance development machine rather than a
   control/server machine;
 - service management on a host uses the ordinary host-local service mechanism
-  rather than a special WebCodex lifecycle.
+  rather than a special zxcz-runner lifecycle.
 
 These statements are useful planning context, but none of them is execution
 truth or authority.
@@ -55,9 +55,9 @@ human-authored descriptions:
     "source": "runner_config",
     "role": "server_host",
     "runtime": "Prefer this Runner for operations on this host instead of SSHing back into the same host.",
-    "service": "WebCodex Server lifecycle uses the normal host-local service mechanism.",
+    "service": "zxcz-server lifecycle uses the normal host-local service mechanism.",
     "network": null,
-    "architecture": "This host is the WebCodex control/server host."
+    "architecture": "This host is the zxcz-runner control/server host."
   }
 }
 ```
@@ -86,19 +86,19 @@ extension mechanism.
 
 ## 3. Concrete examples
 
-### `sf`: Server host
+### `control-plane`: Server host
 
 ```toml
 [host_context]
 role = "server_host"
 runtime = "Prefer this Runner for Server-host operations instead of SSHing back into the same machine."
-service = "WebCodex Server lifecycle uses the ordinary host-local service mechanism."
-architecture = "This host runs the WebCodex Server/control plane."
+service = "zxcz-server lifecycle uses the ordinary host-local service mechanism."
+architecture = "This host runs the zxcz-server/control plane."
 ```
 
 The planning consequence is intentionally narrow: when the model needs to
-inspect or operate the Server host and `sf` is online/capable, it should prefer
-`agent:sf:...` execution over first constructing an SSH route to `sf`.
+inspect or operate the Server host and `control-plane` is online/capable, it should prefer
+`agent:control-plane:...` execution over first constructing an SSH route to `control-plane`.
 
 This annotation does **not** mean:
 
@@ -107,13 +107,13 @@ This annotation does **not** mean:
 - SSH is forbidden;
 - the Runner may escape its registered project/policy boundary.
 
-### `special`: Primary development host
+### `dev-box`: Primary development host
 
 ```toml
 [host_context]
 role = "primary_development"
 runtime = "Prefer this host for ordinary Linux development, builds, tests, and CLI work when it is available."
-network = "Internet egress normally uses the host proxy; campus/internal NEU destinations are intended to bypass that proxy and connect directly."
+network = "Internet egress normally uses the host proxy; internal/private destinations are intended to bypass that proxy and connect directly."
 architecture = "High-performance Linux development environment used as the primary coding host."
 ```
 
@@ -208,12 +208,12 @@ current failure signal.
 
 Examples:
 
-- User asks to inspect the live Server and `sf` is online: prefer the `sf`
+- User asks to inspect the live Server and `control-plane` is online: prefer the `control-plane`
   Runner instead of looking for an SSH route first.
-- `sf` is offline: the `server_host` annotation does not prevent another
+- `control-plane` is offline: the `server_host` annotation does not prevent another
   explicitly valid path from being used.
-- Work needs Internet access on `special`: preserve the host's configured proxy
-  environment rather than inventing a different route; an internal/campus
+- Work needs Internet access on `dev-box`: preserve the host's configured proxy
+  environment rather than inventing a different route; an internal/private
   destination may still need an explicit direct-path execution decision.
 - User explicitly asks to use another host: the user instruction wins.
 

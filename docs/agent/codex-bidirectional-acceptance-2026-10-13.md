@@ -64,7 +64,7 @@ authority. See [the current managed binding contract](acp-coding-agent-run.md#ma
 Outer native Job: `wc_job_9sXaebyN5EbLJMBD`, observed terminal exit code **1**.
 
 Task-owned report on special:
-`/root/git/webcodex/target/codex-bidirectional-20261013/run-01/report.json`.
+`/opt/zxcz/target/codex-bidirectional-20261013/run-01/report.json`.
 The adjacent `host-job.json` explicitly correlates that report with the outer
 Job and this Goal/Session. The native Job is not the managed Run.
 

@@ -18,7 +18,7 @@ their separate Session surface.
 
 ## Ownership and bounds
 
-`webcodex-store::window_history` owns the read path. Operator messages and model
+`zxcz-store::window_history` owns the read path. Operator messages and model
 replies remain in their existing durable tables. Peer messages move to an archive
 in the same transaction as delivery-queue pruning. The archive cannot resolve a
 live peer route or project model attention. The existing latest-512 Operator

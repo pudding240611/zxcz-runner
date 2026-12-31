@@ -43,7 +43,7 @@ Example (replace placeholders with verified local paths and exact identifiers):
 ```bash
 mkdir -m 700 /private/test-evidence/new-capture
 python3 scripts/continuation_capture.py \
-  --database /private/test-runtime/data/webcodex.db \
+  --database /private/test-runtime/data/zxcz.db \
   --source-record /private/test-runtime/current-deployment.json \
   --expected-source FULL_VERIFIED_40_HEX_COMMIT \
   --goal-id EXACT_GOAL_ID --agent-id EXACT_AGENT_ID --session-id EXACT_SESSION_ID \

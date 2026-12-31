@@ -1,5 +1,5 @@
 //! Shared Runner-config initialization logic used by the server,
-//! `webcodex-runner`, and `webcodex-cli`.
+//! `zxcz-runner`, and `zxcz`.
 //!
 //! It owns the `RunnerInitOptions` type, validation, token resolution, TOML
 //! generation, and atomic 0600 file writing. Each binary keeps its own small
@@ -22,7 +22,7 @@ pub mod paths;
 pub use zxcz_core::server_environment::DESKTOP_MCP_ENV_PREFIX;
 
 /// Default Runner project registry selected for a new system-level install.
-pub const DEFAULT_INIT_PROJECT_REGISTRY_DIR: &str = "/etc/webcodex/project-registry";
+pub const DEFAULT_INIT_PROJECT_REGISTRY_DIR: &str = "/etc/zxcz-runner/project-registry";
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 1000;
 /// Largest idle polling floor allowed when polling can be selected. The Server
 /// currently considers a Runner offline after 60 seconds without a keepalive;
@@ -976,7 +976,7 @@ mod tests {
             display_name: Some("Alice Laptop".to_string()),
             transport: TRANSPORT_WEBSOCKET.to_string(),
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
-            project_registry_dir: PathBuf::from("/etc/webcodex/project-registry"),
+            project_registry_dir: PathBuf::from("/etc/zxcz-runner/project-registry"),
             output,
             allowed_roots: vec![PathBuf::from("/srv/projects")],
             allow_cwd_anywhere: false,

@@ -15,21 +15,61 @@ fn addr_is_loopback(addr: &str) -> bool {
         })
 }
 
+fn env_var_with_legacy(primary: &str, legacy: &str) -> Result<Option<String>, String> {
+    if let Some(raw) = std::env::var_os(primary) {
+        let value = raw
+            .into_string()
+            .map_err(|_| format!("{primary} is not valid UTF-8"))?;
+        if value.trim().is_empty() {
+            return Err(format!(
+                "{primary} is set but empty; unset it or provide a non-empty value"
+            ));
+        }
+        return Ok(Some(value));
+    }
+    if let Some(raw) = std::env::var_os(legacy) {
+        let value = raw
+            .into_string()
+            .map_err(|_| format!("{legacy} is not valid UTF-8"))?;
+        if value.trim().is_empty() {
+            return Err(format!(
+                "{legacy} is set but empty; unset it or provide a non-empty value"
+            ));
+        }
+        tracing::warn!(
+            legacy_var = legacy,
+            canonical_var = primary,
+            "using deprecated environment variable; migrate to canonical ZXCZ_* variable"
+        );
+        return Ok(Some(value));
+    }
+    Ok(None)
+}
+
 /// Read the bootstrap credential without letting an undecodable or blank value
 /// silently disable authentication.
 fn env_token() -> Result<Option<String>, String> {
-    let Some(raw) = std::env::var_os("ZXCZ_TOKEN") else {
+    let (var_name, raw) = if let Some(raw) = std::env::var_os("ZXCZ_TOKEN") {
+        ("ZXCZ_TOKEN", raw)
+    } else if let Some(raw) = std::env::var_os("WEBCODEX_TOKEN") {
+        tracing::warn!(
+            legacy_var = "WEBCODEX_TOKEN",
+            canonical_var = "ZXCZ_TOKEN",
+            "using deprecated environment variable; migrate to ZXCZ_TOKEN"
+        );
+        ("WEBCODEX_TOKEN", raw)
+    } else {
         return Ok(None);
     };
     let value = raw.into_string().map_err(|_| {
-        "ZXCZ_TOKEN is not valid UTF-8; refusing to start without a usable bootstrap credential"
-            .to_string()
+        format!(
+            "{var_name} is not valid UTF-8; refusing to start without a usable bootstrap credential"
+        )
     })?;
     if value.trim().is_empty() {
-        return Err(
-            "ZXCZ_TOKEN is set but empty; refusing to start without a usable bootstrap credential"
-                .to_string(),
-        );
+        return Err(format!(
+            "{var_name} is set but empty; refusing to start without a usable bootstrap credential"
+        ));
     }
     Ok(Some(value))
 }
@@ -54,13 +94,13 @@ impl fmt::Debug for Config {
 }
 
 /// Server-side QUIC Runner transport configuration. Sourced from
-/// `WEBCODEX_QUIC_*` env vars, mirroring the project's env-var config pattern.
+/// `ZXCZ_QUIC_*` env vars, mirroring the project's env-var config pattern.
 /// Kept as a standalone struct (not embedded in [`Config`]) so existing
 /// `Config { ... }` test literals and constructors are untouched. The listener
 /// is **off by default**; operators must explicitly set
 /// `ZXCZ_QUIC_ENABLED=true` and provide a cert/key.
 ///
-/// This is a custom WebCodex QUIC stream transport, NOT HTTP/3. Nginx is
+/// This is a custom zxcz-runner QUIC stream transport, NOT HTTP/3. Nginx is
 /// not involved; the server listens on UDP directly. The cert/key paths are
 /// NOT hardcoded to production Let's Encrypt paths — they are read from env so
 /// dev/staging/prod can differ. Paths are validated at listener startup so a
@@ -341,9 +381,11 @@ pub(crate) fn tool_request_trace_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    std::env::var("ZXCZ_DATA")
+    env_var_with_legacy("ZXCZ_DATA", "WEBCODEX_DATA")
+        .ok()
+        .flatten()
         .map(PathBuf::from)
-        .unwrap_or_else(|_| default_server_data_dir())
+        .unwrap_or_else(default_server_data_dir)
         .join("tool-request-traces")
 }
 
@@ -370,7 +412,7 @@ pub(crate) fn mcp_compact_schemas_override() -> Option<bool> {
 
 pub(crate) fn load_startup_env_files() -> Result<Vec<EnvFileLoad>, String> {
     scrub_retired_tunnel_env();
-    if let Ok(path) = std::env::var("ZXCZ_ENV_FILE") {
+    if let Some(path) = env_var_with_legacy("ZXCZ_ENV_FILE", "WEBCODEX_ENV_FILE")? {
         return Ok(vec![load_env_file(Path::new(&path))?]);
     }
     let mut candidates = vec![PathBuf::from("./zxcz.env")];
@@ -395,10 +437,11 @@ impl Config {
     /// expose the Server without authentication.
     pub fn from_env() -> Result<Self, String> {
         let config = Self {
-            addr: std::env::var("ZXCZ_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_string()),
-            data_dir: std::env::var("ZXCZ_DATA")
+            addr: env_var_with_legacy("ZXCZ_ADDR", "WEBCODEX_ADDR")?
+                .unwrap_or_else(|| DEFAULT_ADDR.to_string()),
+            data_dir: env_var_with_legacy("ZXCZ_DATA", "WEBCODEX_DATA")?
                 .map(PathBuf::from)
-                .unwrap_or_else(|_| default_server_data_dir()),
+                .unwrap_or_else(default_server_data_dir),
             token: env_token()?,
             max_text_size: 2 * 1024 * 1024,
         };
@@ -415,8 +458,8 @@ impl Config {
         addr_is_loopback(&self.addr)
     }
 
-    pub fn db_path(&self) -> PathBuf {
-        self.data_dir.join("webcodex.db")
+    pub fn db_path(&self) -> std::io::Result<PathBuf> {
+        resolve_db_path_in_dir(&self.data_dir)
     }
 
     pub fn runtime_state_dir(&self) -> PathBuf {
@@ -435,6 +478,50 @@ impl Config {
             .as_ref()
             .map(|t| constant_time_eq(t.as_bytes(), token.as_bytes()))
             .unwrap_or(false)
+    }
+}
+
+fn probe_db_file(path: &Path) -> std::io::Result<Option<u64>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(meta.len())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn resolve_db_path_in_dir(data_dir: &Path) -> std::io::Result<PathBuf> {
+    let canonical = data_dir.join("zxcz.db");
+    let legacy = data_dir.join("webcodex.db");
+    let canonical_len = probe_db_file(&canonical)?;
+    let legacy_len = probe_db_file(&legacy)?;
+
+    match (canonical_len, legacy_len) {
+        (Some(0), Some(l_len)) if l_len > 0 => {
+            tracing::warn!(
+                canonical_path = %canonical.display(),
+                legacy_path = %legacy.display(),
+                "ignoring empty zxcz.db because non-empty legacy webcodex.db exists; remove empty zxcz.db or migrate webcodex.db during maintenance"
+            );
+            Ok(legacy)
+        }
+        (Some(c_len), Some(l_len)) if c_len > 0 && l_len > 0 => {
+            tracing::warn!(
+                canonical_path = %canonical.display(),
+                legacy_path = %legacy.display(),
+                "both zxcz.db and legacy webcodex.db are non-empty; selecting zxcz.db as the active database"
+            );
+            Ok(canonical)
+        }
+        (Some(_), _) => Ok(canonical),
+        (None, Some(_)) => {
+            tracing::warn!(
+                legacy_path = %legacy.display(),
+                canonical_path = %canonical.display(),
+                "using legacy SQLite database path; rename to zxcz.db during maintenance"
+            );
+            Ok(legacy)
+        }
+        (None, None) => Ok(canonical),
     }
 }
 
@@ -719,32 +806,66 @@ mod tests {
     }
 
     #[test]
-    fn config_from_env_uses_zxcz_vars_and_default_zxcz_server_dir_only() {
+    fn config_from_env_prefers_zxcz_vars_with_legacy_webcodex_fallback() {
         let mut env = crate::test_support::TestEnvGuard::new();
         let home = tempfile::tempdir().unwrap();
         env.set("HOME", home.path());
-        for key in ["ZXCZ_ADDR", "ZXCZ_DATA", "ZXCZ_TOKEN"] {
+        for key in [
+            "ZXCZ_ADDR",
+            "ZXCZ_DATA",
+            "ZXCZ_TOKEN",
+            "WEBCODEX_ADDR",
+            "WEBCODEX_DATA",
+            "WEBCODEX_TOKEN",
+        ] {
             env.remove(key);
         }
 
-        // Legacy WEBCODEX_* vars are ignored (no fallback).
-        env.set("WEBCODEX_ADDR", "127.0.0.1:9101");
-        env.set("WEBCODEX_TOKEN", "legacy-token");
+        // Neither set fails closed.
         assert!(Config::from_env().is_err());
 
-        // ZXCZ_TOKEN alone resolves default data dir to ~/.zxcz-server.
-        env.set("ZXCZ_TOKEN", "zxcz-token");
-        let default_cfg = Config::from_env().unwrap();
-        assert_eq!(default_cfg.addr, "127.0.0.1:8080");
-        assert_eq!(default_cfg.data_dir, home.path().join(".zxcz-server"));
-        assert!(default_cfg.validate_token("zxcz-token"));
+        // Legacy WEBCODEX_* vars work as read-only compatibility fallback.
+        env.set("WEBCODEX_ADDR", "127.0.0.1:9101");
+        env.set("WEBCODEX_DATA", home.path().join("legacy-data"));
+        env.set("WEBCODEX_TOKEN", "legacy-token");
+        let legacy_cfg = Config::from_env().unwrap();
+        assert_eq!(legacy_cfg.addr, "127.0.0.1:9101");
+        assert_eq!(legacy_cfg.data_dir, home.path().join("legacy-data"));
+        assert!(legacy_cfg.validate_token("legacy-token"));
 
-        // Explicit ZXCZ_ADDR and ZXCZ_DATA override defaults.
+        // Canonical ZXCZ_* vars take precedence when both are set.
         env.set("ZXCZ_ADDR", "127.0.0.1:9202");
         env.set("ZXCZ_DATA", home.path().join("zxcz-explicit"));
+        env.set("ZXCZ_TOKEN", "zxcz-token");
         let explicit_cfg = Config::from_env().unwrap();
         assert_eq!(explicit_cfg.addr, "127.0.0.1:9202");
         assert_eq!(explicit_cfg.data_dir, home.path().join("zxcz-explicit"));
+        assert!(explicit_cfg.validate_token("zxcz-token"));
+        assert!(!explicit_cfg.validate_token("legacy-token"));
+
+        // Removing addr/data falls back to default ~/.zxcz-server when legacy addr/data are unset.
+        for key in ["ZXCZ_ADDR", "ZXCZ_DATA", "WEBCODEX_ADDR", "WEBCODEX_DATA"] {
+            env.remove(key);
+        }
+        let default_cfg = Config::from_env().unwrap();
+        assert_eq!(default_cfg.addr, "127.0.0.1:8080");
+        assert_eq!(default_cfg.data_dir, home.path().join(".zxcz-server"));
+
+        // Blank ZXCZ_* or WEBCODEX_* values are explicitly rejected instead of silently
+        // shadowing legacy vars or falling back to current working directory.
+        env.set("WEBCODEX_DATA", home.path().join("legacy-data"));
+        env.set("ZXCZ_DATA", "");
+        assert!(Config::from_env().unwrap_err().contains("ZXCZ_DATA"));
+        env.set("ZXCZ_DATA", "   ");
+        assert!(Config::from_env().unwrap_err().contains("ZXCZ_DATA"));
+        env.remove("ZXCZ_DATA");
+        env.set("WEBCODEX_DATA", "  ");
+        assert!(Config::from_env().unwrap_err().contains("WEBCODEX_DATA"));
+        env.remove("WEBCODEX_DATA");
+
+        env.set("ZXCZ_ADDR", " ");
+        assert!(Config::from_env().unwrap_err().contains("ZXCZ_ADDR"));
+        env.remove("ZXCZ_ADDR");
     }
 
     #[test]
@@ -875,5 +996,91 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(explicit_reader, ToolRequestTraceMode::Full);
+    }
+
+    #[test]
+    fn db_path_preserves_real_sqlite_data_across_upgrade_and_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = crate::test_support::TestEnvGuard::new();
+        env.set("ZXCZ_ADDR", "127.0.0.1:0");
+        env.set("ZXCZ_TOKEN", "test-token");
+        let mut cfg = Config::from_env().unwrap();
+        cfg.data_dir = dir.path().to_path_buf();
+
+        // Fresh directory defaults to zxcz.db.
+        assert_eq!(cfg.db_path().unwrap(), dir.path().join("zxcz.db"));
+
+        // Existing legacy database with real SQLite table data is preserved on in-place upgrade.
+        let legacy = dir.path().join("webcodex.db");
+        {
+            let conn = rusqlite::Connection::open(&legacy).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE upgrade_probe (id INTEGER PRIMARY KEY, val TEXT);
+                 INSERT INTO upgrade_probe (id, val) VALUES (1, 'legacy-state');",
+            )
+            .unwrap();
+        }
+        assert_eq!(cfg.db_path().unwrap(), legacy);
+
+        // An accidentally created 0-byte zxcz.db must NOT shadow a non-empty webcodex.db.
+        let canonical = dir.path().join("zxcz.db");
+        std::fs::write(&canonical, b"").unwrap();
+        let resolved = cfg.db_path().unwrap();
+        assert_eq!(resolved, legacy);
+        {
+            let conn = rusqlite::Connection::open(&resolved).unwrap();
+            let val: String = conn
+                .query_row("SELECT val FROM upgrade_probe WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(val, "legacy-state");
+        }
+
+        // Once zxcz.db is non-empty, it takes precedence over legacy webcodex.db.
+        {
+            let conn = rusqlite::Connection::open(&canonical).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE upgrade_probe (id INTEGER PRIMARY KEY, val TEXT);
+                 INSERT INTO upgrade_probe (id, val) VALUES (1, 'canonical-state');",
+            )
+            .unwrap();
+        }
+        let resolved = cfg.db_path().unwrap();
+        assert_eq!(resolved, canonical);
+        {
+            let conn = rusqlite::Connection::open(&resolved).unwrap();
+            let val: String = conn
+                .query_row("SELECT val FROM upgrade_probe WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(val, "canonical-state");
+        }
+
+        // True relative data_dir resolves identically (non-absolute PathBuf).
+        let rel_path = PathBuf::from("relative-nonexistent-zxcz-data");
+        assert!(!rel_path.is_absolute());
+        assert_eq!(
+            resolve_db_path_in_dir(&rel_path).unwrap(),
+            rel_path.join("zxcz.db")
+        );
+
+        // Permission error on data_dir must surface as Err rather than silently falling back.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o000))
+                .unwrap();
+            let probe = resolve_db_path_in_dir(locked.path());
+            // Restore permissions before tempdir cleanup.
+            std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            // Root ignores DAC permissions; only assert error for non-root test runs.
+            if std::env::var("USER").as_deref() != Ok("root") {
+                assert!(probe.is_err(), "expected permission error on 0000 dir");
+            }
+        }
     }
 }

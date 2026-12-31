@@ -160,7 +160,7 @@ pub(crate) fn run_logout(opts: LogoutOptions) -> Result<String, String> {
             return Err(output);
         }
         return Err(format!(
-            "multiple local users are logged in to {server_url}:\n  {}\n\nChoose one user:\n  webcodex logout {server_url} --user <USER>\n\nOr explicitly choose every saved user:\n  webcodex logout {server_url} --all",
+            "multiple local users are logged in to {server_url}:\n  {}\n\nChoose one user:\n  zxcz logout {server_url} --user <USER>\n\nOr explicitly choose every saved user:\n  zxcz logout {server_url} --all",
             users.join("\n  ")
         ));
     }

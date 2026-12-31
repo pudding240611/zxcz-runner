@@ -93,7 +93,7 @@ rustls-pemfile = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Developer builds favor iteration speed and compact artifacts. WebCodex does
+# Developer builds favor iteration speed and compact artifacts. zxcz-runner does
 # not rely on source-line debug information in ordinary local/CI diagnostics;
 # debug assertions remain enabled independently of debuginfo.
 [profile.dev]

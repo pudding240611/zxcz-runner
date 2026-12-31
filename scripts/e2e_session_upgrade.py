@@ -179,7 +179,9 @@ def run(smoke, released, candidate):
 
     def binding(session_id):
         # Observe the committed field without mutating the fixture or invoking a live tool.
-        database = smoke.root / "data" / "webcodex.db"
+        canonical = smoke.root / "data" / "zxcz.db"
+        legacy = smoke.root / "data" / "webcodex.db"
+        database = canonical if canonical.exists() and canonical.stat().st_size > 0 else (legacy if legacy.exists() else canonical)
         with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
             row, = db.execute("SELECT state_json FROM workflow_sessions WHERE session_id=?", (session_id,))
         return json.loads(row[0]).get("project_identity")

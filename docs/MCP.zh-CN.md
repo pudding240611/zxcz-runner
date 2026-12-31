@@ -2,11 +2,11 @@
 
 [English](MCP.md) | [简体中文](MCP.zh-CN.md)
 
-WebCodex 通过 MCP endpoint，让 ChatGPT、Claude 与其他 MCP client 使用持有仓库机器上的 Runner。普通用户先选择**完整使用**还是**临时试用**即可；protocol surface、scope、credential taxonomy 都属于 reference，不是 onboarding 前置知识。
+zxcz-runner 通过 MCP endpoint，让 ChatGPT、Claude 与其他 MCP client 使用持有仓库机器上的 Runner。普通用户先选择**完整使用**还是**临时试用**即可；protocol surface、scope、credential taxonomy 都属于 reference，不是 onboarding 前置知识。
 
 ## ChatGPT：推荐的完整使用方式
 
-日常使用推荐普通 Server + Runner。完成一次性登录和项目注册时，在 `webcodex login` 中使用 `--print-mcp-config` 获取普通 HTTPS MCP 连接信息。公网 HTTPS、Cloudflare Tunnel 或 OpenAI Secure MCP Tunnel 只负责到达 Server，不改变这条完整开发路径本身的能力。
+日常使用推荐普通 Server + Runner。完成一次性登录和项目注册时，在 `zxcz login` 中使用 `--print-mcp-config` 获取普通 HTTPS MCP 连接信息。公网 HTTPS、Cloudflare Tunnel 或 OpenAI Secure MCP Tunnel 只负责到达 Server，不改变这条完整开发路径本身的能力。
 
 如果只是临时试用一个仓库，再使用下面的 `share` 路径。
 
@@ -18,31 +18,31 @@ WebCodex 通过 MCP endpoint，让 ChatGPT、Claude 与其他 MCP client 使用�
 FORBIDDEN: This conversation does not support developer MCPs
 ```
 
-该拒绝来自 ChatGPT Host 或会话级 Developer MCP 准入与路由层。它本身并不表示 WebCodex 永久关闭了开发者访问权限，也不能证明 Runner 已离线或项目注册已失效。
+该拒绝来自 ChatGPT Host 或会话级 Developer MCP 准入与路由层。它本身并不表示 zxcz-runner 永久关闭了开发者访问权限，也不能证明 Runner 已离线或项目注册已失效。
 
-请独立检查 Runner 与项目状态。如果两者仍然可用，而且请求没有到达 WebCodex，请在 ChatGPT 允许 Developer MCP 的会话中重试。不要仅因出现这个 Host 侧错误就修改 WebCodex 配置。
+请独立检查 Runner 与项目状态。如果两者仍然可用，而且请求没有到达 zxcz-runner，请在 ChatGPT 允许 Developer MCP 的会话中重试。不要仅因出现这个 Host 侧错误就修改 zxcz-runner 配置。
 
 ## ChatGPT Dot
 
-ChatGPT Dot 目前是 best-effort，取决于 ChatGPT 为该 Dot 提供的插件能力。WebCodex 不把 Dot 定义成不兼容。不同账号或 Dot 的表现可以不一致：有的能正常调用 WebCodex，有的能发现插件，随后却要求转交给本地 Codex 或本地任务。本项目还没有一份可以依赖的公开说明，用来确定 Dot 何时可以直接操作本机资源，因此这里不把其中某一种表现写成契约。
+ChatGPT Dot 目前是 best-effort，取决于 ChatGPT 为该 Dot 提供的插件能力。zxcz-runner 不把 Dot 定义成不兼容。不同账号或 Dot 的表现可以不一致：有的能正常调用 zxcz-runner，有的能发现插件，随后却要求转交给本地 Codex 或本地任务。本项目还没有一份可以依赖的公开说明，用来确定 Dot 何时可以直接操作本机资源，因此这里不把其中某一种表现写成契约。
 
-如果插件可以发现，但调用没有发到 WebCodex，先删除该 Dot，再重新创建，并重新添加或授权 WebCodex 插件。差异可能来自插件状态、缓存，或创建 Dot 时保存的能力配置；重建有时会改变这一表现。保持现有的 ChatGPT 认证和权限设置；重建 Dot 不需要修改 WebCodex 凭据或配置。
+如果插件可以发现，但调用没有发到 zxcz-runner，先删除该 Dot，再重新创建，并重新添加或授权 zxcz-runner 插件。差异可能来自插件状态、缓存，或创建 Dot 时保存的能力配置；重建有时会改变这一表现。保持现有的 ChatGPT 认证和权限设置；重建 Dot 不需要修改 zxcz-runner 凭据或配置。
 
-如果重建后同一现象仍然稳定出现，把复现步骤补充到 [issue #955](https://github.com/yyjeqhc/webcodex/issues/955)。这些步骤用来判断 WebCodex 自身是否还能改善这种情况。
+如果重建后同一现象仍然稳定出现，把复现步骤补充到 [issue #955](https://github.com/yyjeqhc/webcodex/issues/955)。这些步骤用来判断 zxcz-runner 自身是否还能改善这种情况。
 
 ## ChatGPT：临时 `share`
 
 显式 `share` 支持 Linux、macOS 与 Windows，并由当前前台进程持有临时单项目环境。Windows x64 可直接使用 managed 默认 Cloudflare Quick Tunnel；Windows ARM64 在系统确认支持 x64 用户程序时使用相同的已验证 x64 组件。其他 ARM64 系统需要受信任的兼容 `cloudflared`。原生 OpenAI Tunnel 支持 Windows x64/arm64。
 
-默认临时公网路径会复用显式指定/`PATH` 中的 `cloudflared`，否则由 WebCodex 自动下载并校验固定的 managed 副本，然后执行：
+默认临时公网路径会复用显式指定/`PATH` 中的 `cloudflared`，否则由 zxcz-runner 自动下载并校验固定的 managed 副本，然后执行：
 
 ```bash
-npm install -g @yyjeqhc/webcodex
+# Download release archive from https://github.com/pudding240611/zxcz-runner/releases/latest
 cd /path/to/your/repository
-webcodex share
+zxcz share
 ```
 
-CLI 显示 **WebCodex ready** 后：
+CLI 显示 **zxcz-runner ready** 后：
 
 1. 在 ChatGPT Developer Mode 创建基于 MCP 的 custom app。
 2. 填入输出的 **MCP URL**。
@@ -52,15 +52,15 @@ CLI 显示 **WebCodex ready** 后：
 6. 第一条可先说：`检查这个仓库并总结它的结构。先不要做任何修改。`
 
 `share` 自己会完成 project setup。Hosted ChatGPT 无法访问 loopback-only 的
-`webcodex run`，因此 `setup`、`doctor`、`run` 都不是 `share` 之前的必经步骤。ChatGPT
+`zxcz run`，因此 `setup`、`doctor`、`run` 都不是 `share` 之前的必经步骤。ChatGPT
 UI 文案可能随 rollout 变化；URL 与认证以 CLI 输出为准。Developer Mode、custom MCP app
 和 write/modify action 是否可用，还分别受 ChatGPT 套餐、workspace 与管理员设置控制；
-WebCodex scope 不会扩大这些客户端侧权限。
+zxcz-runner scope 不会扩大这些客户端侧权限。
 
 如果 ChatGPT 自身返回 `FORBIDDEN: This conversation does not support developer MCPs`
 （或提示当前会话已禁用 developer MCP server），在有相反证据之前应先按 Host/conversation
 admission 问题处理。如果 Host 根本没有 dispatch `get_runtime_status`，这段文本并不是
-WebCodex tool result。修改 credential 或 Runner 配置前，先从独立路径确认 Server/Runner；
+zxcz-runner tool result。修改 credential 或 Runner 配置前，先从独立路径确认 Server/Runner；
 完整流程见[故障排查](TROUBLESHOOTING.zh-CN.md)。
 
 ## 同一 Server 的客户端策略
@@ -69,15 +69,14 @@ WebCodex tool result。修改 credential 或 Runner 配置前，先从独立路�
 HTTP header，也可由专用反向代理路由注入；不需要新增模型工具参数：
 
 ```http
-X-WebCodex-MCP-Profile: direct
-X-WebCodex-MCP-Budget-Secs: 20
+X-Zxcz-MCP-Profile: direct
+X-Zxcz-MCP-Budget-Secs: 20
 ```
 
-Profile 只接受 `direct` / `host_code_mode`；省略时使用服务端
-`WEBCODEX_MCP_HOST_PROFILE`，其默认是 `direct`。不会按客户端品牌、Window、
+Profile 只接受 `direct`（规范 A+ profile）；省略时使用服务端
+`ZXCZ_MCP_HOST_PROFILE`，其默认是 `direct`。不会按客户端品牌、Window、
 Session 或历史调用猜测，也不证明模型实际使用了程序编排。必须每次请求携带，
-不是在 initialize / work_on_project 设置一次。如果服务端默认 host_code_mode，
-普通客户端需显式发送 direct；无法设置 header 时可使用注入 header 的代理路由。
+不是在 initialize / work_on_project 设置一次；无法设置 header 时可使用注入 header 的代理路由。
 
 可选的正整数 Budget 只能缩短服务端已解析的 Host budget，不能放大服务端上限。
 继续保留 5 秒返回余量与极小预算下已有的 1 秒等待下限。例如服务端 budget=55，
@@ -90,7 +89,7 @@ Direct 同步/观察上限为 50 秒；CLI 默认等待到此上限，Adaptive �
 命令 `timeout_secs`、Job 身份、权限、执行生命周期及内部编排上限不变。
 `work_on_project.guidance_profile` 仍只覆盖当次指导文本；后续 context refresh
 按其自身请求策略处理。API transport、tools/list、App admission、错误语义及
-`WEBCODEX_MCP_TEXT_JSON_COMPAT` 均不改变。
+`ZXCZ_MCP_TEXT_JSON_COMPAT` 均不改变。
 
 `get_runtime_status.mcp_host.profile` 在摘要和完整响应中均报告当前请求实际生效的
 Profile；`deployment_profile` 标明不可变的 Server 部署默认值，`profile_source`
@@ -107,8 +106,9 @@ workflow，不是阻塞等待，也不是普通 MCP 的前置要求。
 ## Claude Code / Codex 直接连接
 
 CLI 客户端直连本地或 hosted Server 时，在**每次请求**（包括 discovery）发送
-`X-WebCodex-MCP-Surface: cli`。省略或设为 `adaptive` 会保持原有 ChatGPT 投影。
-此设置独立于 `direct` / `host_code_mode` 等待策略，不改变认证和权限，也不在请求间
+`X-Zxcz-MCP-Surface: zxcz-v1`（省略同样默认 `zxcz-v1`；已废弃的 `cli` / `adaptive`
+值及旧 `X-WebCodex-MCP-*` 请求头会被拒绝）。
+此设置独立于 `direct` 等待策略（`X-Zxcz-MCP-Profile: direct` / `X-Zxcz-MCP-Budget-Secs`），不改变认证和权限，也不在请求间
 记忆 Project/Session。修改连接 header 后重新连接或刷新工具。空值、未知值和重复的
 偏好 header 在 dispatch 前拒绝，不回显原文。
 
@@ -135,7 +135,7 @@ Workflow Session、获取 guidance/Skill、投递协作消息或附带其他 Job
 - Workflow Session、Goal、durable Agent 编排、Skill、Memory、通信和 App 在发现及调用
   路径上均不可用。CLI workflow exposure 开关不能重新开放这些路径；manifest 不返回
   工作流步骤，显式 `include_recommended_flows=true` 会被拒绝。
-- WebCodex 使用文本结果，无重复的 `structuredContent`，保留标准 `isError`。
+- zxcz-runner 使用文本结果，无重复的 `structuredContent`，保留标准 `isError`。
   源码/read revision、部分失败、未知效果、Job 身份、边界及带版本保护的恢复参数保留。
   原生 image/resource block 与第三方 provider passthrough 保持各自协议。
 - `initialize.instructions` / `server/discover` 只说明执行边界及恢复契约。
@@ -194,18 +194,18 @@ image block，未测试模型的视觉理解。当前可用 manifest + gateway�
 关闭重复原生工具的可选对照：本机 Claude Code 2.1.319 支持 `--tools ""`，保留 MCP
 工具且不再提供原生可执行工具（provider 请求仍含 `DeferredToolPlaceholder`）。
 本机 Codex 0.166.0 支持 `--disable shell_tool`，移除 `exec_command` / `write_stdin`，
-但保留 `apply_patch`、`view_image` 及其他原生工具。这是客户端控制，不改变 WebCodex
+但保留 `apply_patch`、`view_image` 及其他原生工具。这是客户端控制，不改变 zxcz-runner
 权限。验收脚本通过本地回环协议 fixture 记录实际残留清单，不调用真实模型。
 三组对照与 token 统计限制见[本地 Agent 验收说明](TESTING.md)。
 
 生成连接配置，不读取 token、不修改配置文件：
 
 ```bash
-webcodex mcp-config --client claude --url http://127.0.0.1:8080/mcp --project agent:dev:repo
-webcodex mcp-config --client codex --url http://127.0.0.1:8080/mcp --project agent:dev:repo
+zxcz mcp-config --client claude --url http://127.0.0.1:8080/mcp --project agent:dev:repo
+zxcz mcp-config --client codex --url http://127.0.0.1:8080/mcp --project agent:dev:repo
 ```
 
-另行设置 `WEBCODEX_TOKEN`，或用 `--token-env` 指定变量名。输出为带 `alwaysLoad`
+另行设置 `ZXCZ_TOKEN`，或用 `--token-env` 指定变量名。输出为带 `alwaysLoad`
 的 Claude MCP JSON，或含 65 秒工具超时和编辑、shell、取消、gateway 审批配置的
 Codex TOML 片段。Codex 默认 `prompt`，显式 `--approve-execution` 才改为 `approve`。
 Claude 审批继续由客户端设置管理。命令不安装配置，也不授予 Server 权限。
@@ -213,10 +213,10 @@ Claude 审批继续由客户端设置管理。命令不安装配置，也不授�
 [Codex 配置参考](https://developers.openai.com/codex/config-reference/)。
 
 **从 v0.5.0 迁移：** 此次有意替换原 CLI workflow bootstrap 和 `_wc.ack/reply` 行为。
-重新连接/刷新 `tools/list` 并停止发送 CLI sidecar。需要 WebCodex 管理工作流或协作的
+重新连接/刷新 `tools/list` 并停止发送 CLI sidecar。需要 zxcz-runner 管理工作流或协作的
 客户端可显式选择 `adaptive`，工作流行为继续保留。共享的规范编辑和日志契约适用于两种 surface。不迁移或删除已有 Session、消息、凭据或 Job。
 
-可选 `X-WebCodex-MCP-Project` 接受 Server 签发的 `project_ref`（例如 `~p17`）或完整
+可选 `X-Zxcz-MCP-Project` 接受 Server 签发的 `project_ref`（例如 `~p17`）或完整
 `agent:<runner>:<project>` ID。reference 保留 principal/root 绑定，过期时拒绝；完整 ID
 与显式工具参数使用相同解析语义，不接受简称。它为要求 Project 的工具（含 gateway）补充
 省略的 `project`。显式 project 优先；注册仍要求自己的显式来源参数。不会填充 `list_jobs.project` 之类可选过滤器。
@@ -228,15 +228,15 @@ Claude Code `.mcp.json` 示例（环境变量 URL 应使用实际报告的 endpo
 ```json
 {
   "mcpServers": {
-    "webcodex-cli": {
+    "zxcz": {
       "type": "http",
       "alwaysLoad": true,
-      "url": "${WEBCODEX_MCP_URL}",
+      "url": "${ZXCZ_MCP_URL}",
       "headers": {
-        "Authorization": "Bearer ${WEBCODEX_MCP_TOKEN}",
-        "X-WebCodex-MCP-Surface": "cli",
-        "X-WebCodex-MCP-Profile": "direct",
-        "X-WebCodex-MCP-Budget-Secs": "55"
+        "Authorization": "Bearer ${ZXCZ_MCP_TOKEN}",
+        "X-Zxcz-MCP-Surface": "zxcz-v1",
+        "X-Zxcz-MCP-Profile": "direct",
+        "X-Zxcz-MCP-Budget-Secs": "55"
       }
     }
   }
@@ -250,11 +250,11 @@ Claude Code `.mcp.json` 示例（环境变量 URL 应使用实际报告的 endpo
 Codex `config.toml` 示例（替换示例 URL）：
 
 ```toml
-[mcp_servers.webcodex_cli]
+[mcp_servers.zxcz_cli]
 url = "http://127.0.0.1:8080/mcp"
-bearer_token_env_var = "WEBCODEX_MCP_TOKEN"
+bearer_token_env_var = "ZXCZ_MCP_TOKEN"
 tool_timeout_sec = 60
-http_headers = { "X-WebCodex-MCP-Surface" = "cli", "X-WebCodex-MCP-Profile" = "direct", "X-WebCodex-MCP-Budget-Secs" = "55" }
+http_headers = { "X-Zxcz-MCP-Surface" = "zxcz-v1", "X-Zxcz-MCP-Profile" = "direct", "X-Zxcz-MCP-Budget-Secs" = "55" }
 ```
 
 [Codex MCP 配置说明](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)定义了 `http_headers`、
@@ -265,60 +265,60 @@ http_headers = { "X-WebCodex-MCP-Surface" = "cli", "X-WebCodex-MCP-Profile" = "d
 远程仓库可在本地 `CLAUDE.md` / `AGENTS.md` 中增加说明，例如：
 
 ```text
-当前任务的仓库是 Runner dev 上的 WebCodex Project agent:dev:repo。
-请用 webcodex-cli MCP 工具处理该仓库的文件、Git 和命令。
+当前任务的仓库是 Runner dev 上的 zxcz-runner Project agent:dev:repo。
+请用 zxcz MCP 工具处理该仓库的文件、Git 和命令。
 本地 shell/文件系统属于客户端机器，不一定是该 Project 所在的机器。
 ```
 
 ## Gemini 网页端
 
-常规自托管 Server 有公网 HTTPS 地址后，管理员可以启用 [OAuth 动态客户端注册](DEPLOYMENT.zh-CN.md#动态客户端注册)。在 Gemini 打开 **设置 → Gemini Apps Developer Mode → Create new**，输入公网 `https://your-domain.example/mcp`，将高级设置中的客户端 ID 和密钥留空。跳转到 WebCodex 登录页后，在该页输入指定用户的 PAT，核对回调地址和申请的权限，再确认授权。Gemini 会在 **Available actions** 中显示发现的工具。[Google 自定义应用接入说明](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
+常规自托管 Server 有公网 HTTPS 地址后，管理员可以启用 [OAuth 动态客户端注册](DEPLOYMENT.zh-CN.md#动态客户端注册)。在 Gemini 打开 **设置 → Gemini Apps Developer Mode → Create new**，输入公网 `https://your-domain.example/mcp`，将高级设置中的客户端 ID 和密钥留空。跳转到 zxcz-runner 登录页后，在该页输入指定用户的 PAT，核对回调地址和申请的权限，再确认授权。Gemini 会在 **Available actions** 中显示发现的工具。[Google 自定义应用接入说明](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
 
 ### Desktop Cloudflare 配置
 
 以下 CLI 步骤供隔离环境诊断。
 
-在独立测试环境中准备 Desktop 持久化 Environment，启用私有 Server 认证，连接属于托管用户的 Runner，并创建 Cloudflare Quick 或 Named Profile。新建时可在本地 `webcodex environment configure-tunnel` 命令中加上 `--oauth-dcr true`。若已通过 Desktop 保存 Profile，请使用其实际 ID 和当前修订号。将 `TEST_ENVIRONMENT` 设为测试 Environment 目录，以下命令中的 `trial` 替换为实际 Profile ID，`N` 替换为 `configured_revision` 或首次保存返回的修订号。
+在独立测试环境中准备 Desktop 持久化 Environment，启用私有 Server 认证，连接属于托管用户的 Runner，并创建 Cloudflare Quick 或 Named Profile。新建时可在本地 `zxcz environment configure-tunnel` 命令中加上 `--oauth-dcr true`。若已通过 Desktop 保存 Profile，请使用其实际 ID 和当前修订号。将 `TEST_ENVIRONMENT` 设为测试 Environment 目录，以下命令中的 `trial` 替换为实际 Profile ID，`N` 替换为 `configured_revision` 或首次保存返回的修订号。
 
 ```sh
-webcodex environment cloudflare-status trial --environment-dir "$TEST_ENVIRONMENT" --json
-webcodex environment configure-tunnel trial --environment-dir "$TEST_ENVIRONMENT" \
+zxcz environment cloudflare-status trial --environment-dir "$TEST_ENVIRONMENT" --json
+zxcz environment configure-tunnel trial --environment-dir "$TEST_ENVIRONMENT" \
   --expected-revision N --oauth-dcr true --json
 ```
 
-按配置结果启动或重启对应组件。未启用自动启动的嵌入式 Profile，使用**新的**修订号执行 `webcodex environment cloudflare-start trial --environment-dir "$TEST_ENVIRONMENT" --expected-revision N --json`。Named 还需在 Cloudflare 将远端主机名转发到专用的本地入口。等 `cloudflare-status` 显示正在运行及 HTTPS `public_origin`，访问该来源的 `/.well-known/oauth-authorization-server`，确认 `registration_endpoint` 指向其自身的 `/oauth/register`。入口提供 Owner 和 Issuer。普通 Server 的 `WEBCODEX_OAUTH2_DCR_OWNER_USER_ID` 仅对其自身监听器生效。
+按配置结果启动或重启对应组件。未启用自动启动的嵌入式 Profile，使用**新的**修订号执行 `zxcz environment cloudflare-start trial --environment-dir "$TEST_ENVIRONMENT" --expected-revision N --json`。Named 还需在 Cloudflare 将远端主机名转发到专用的本地入口。等 `cloudflare-status` 显示正在运行及 HTTPS `public_origin`，访问该来源的 `/.well-known/oauth-authorization-server`，确认 `registration_endpoint` 指向其自身的 `/oauth/register`。入口提供 Owner 和 Issuer。普通 Server 的 `ZXCZ_OAUTH2_DCR_OWNER_USER_ID` 仅对其自身监听器生效。
 
-在 Gemini Developer Mode 输入当前公网来源加 `/mcp`。如提示选择认证方式，选 **Dynamic Client Registration**。在 WebCodex 来源下的登录页输入 Profile 所有者的用户 PAT，核对回调地址、申请的权限，确认授权。在 **Available actions** 核对工具，发起一次 Runtime 状态查询，在 Gemini **Event Log** 查看成功调用。注册只签发客户端凭据。调用 MCP 需要经过授权和 S256 PKCE 换取 Access Token。也可在 Desktop 的连接编辑器中设置开关。原生 `save_tunnel_profile` 请求接受可选的 `oauth_dynamic_registration_enabled` 和已有的 `expected_revision`。编辑时省略开关会沿用已有值，Profile 快照缺少该字段表示关闭。[Google Developer Mode 说明](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
+在 Gemini Developer Mode 输入当前公网来源加 `/mcp`。如提示选择认证方式，选 **Dynamic Client Registration**。在 zxcz-runner 来源下的登录页输入 Profile 所有者的用户 PAT，核对回调地址、申请的权限，确认授权。在 **Available actions** 核对工具，发起一次 Runtime 状态查询，在 Gemini **Event Log** 查看成功调用。注册只签发客户端凭据。调用 MCP 需要经过授权和 S256 PKCE 换取 Access Token。也可在 Desktop 的连接编辑器中设置开关。原生 `save_tunnel_profile` 请求接受可选的 `oauth_dynamic_registration_enabled` 和已有的 `expected_revision`。编辑时省略开关会沿用已有值，Profile 快照缺少该字段表示关闭。[Google Developer Mode 说明](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
 
 Quick 每次重建都要重新注册并授权，主机名变化时还需更新 MCP URL。Named 在 Owner 和 Origin 相同时可跨正常重启保留注册和有效授权。更换其中任意一项，或删除后重建 Profile，旧授权都会失效。需要立即关闭访问时可停止 Profile。要退役该入口所有动态客户端，保存 `--oauth-dcr false` 并应用配置。撤销单个客户端可使用经过认证的私有 `/api/oauth/clients/revoke` 接口。各监听器只接受自身绑定的授权。可委托的工具权限同时受本地用户权限配置和 Owner 授权范围限制。
 
 注册请求上限为 16 KiB，每个入口在**当前授权 epoch** 内最多有 16 个动态客户端，全库跨 epoch 最多保留 128 个。Quick 重连会轮换 epoch，释放新连接的入口配额，但旧注册和 Token 不会重新生效；历史注册仍占用全库配额。满额时可回收已撤销或已满 24 小时、且相关授权记录已清理的注册，否则返回 HTTP 429 和 `temporarily_unavailable`。匿名调用方共享入口配额，单个调用方可能占满该入口的名额。转发 IP 请求头不影响配额。
 
-手动 Cloudflare OAuth 与临时 OAuth Project Share 仍可在 Gemini **Additional settings** 中填写已配置的客户端凭据。OpenAI Secure MCP Tunnel 客户端沿用专用连接上的受保护本地凭据注入。Cloudflare Tunnel Token 供 cloudflared 使用。在 WebCodex 登录页仅输入 Owner 的用户 PAT。WebCodex 会轮换刷新令牌，Google 的可选 Persistent Linking 模式要求复用同一刷新令牌。[Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth)
+手动 Cloudflare OAuth 与临时 OAuth Project Share 仍可在 Gemini **Additional settings** 中填写已配置的客户端凭据。OpenAI Secure MCP Tunnel 客户端沿用专用连接上的受保护本地凭据注入。Cloudflare Tunnel Token 供 cloudflared 使用。在 zxcz-runner 登录页仅输入 Owner 的用户 PAT。zxcz-runner 会轮换刷新令牌，Google 的可选 Persistent Linking 模式要求复用同一刷新令牌。[Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth)
 
 ## Claude 与其他 MCP client
 
 使用同一份输出的 `/mcp` URL 与认证值。Claude 中添加 custom connector 并粘贴 MCP URL；
 其他 MCP client 同样使用 CLI 报告的 endpoint 与认证方式。仅本地 client 可用
-`webcodex share --tunnel none`，不需要 `cloudflared`。
+`zxcz share --tunnel none`，不需要 `cloudflared`。
 
-如果 client 无法设置 Bearer header，可显式使用 `webcodex share --auth query-token`：
+如果 client 无法设置 Bearer header，可显式使用 `zxcz share --auth query-token`：
 粘贴输出的敏感 `/mcp?token=...` URL，并选择 No authentication。这个 query 只接受当前
 share 的 Project Credential，并不是 PAT/OAuth/shared-key 的通用 query auth。整条 URL
 都必须当作 secret，因为 URL query 可能进入日志。
 
 如果只需要 OpenAI 产品的私有 transport，创建/选择 Secure MCP Tunnel，导出
 `CONTROL_PLANE_TUNNEL_ID` 与只授予 Tunnels Read + Use 的 Restricted
-`CONTROL_PLANE_API_KEY`，然后运行 `webcodex share --tunnel openai`。ChatGPT 使用
-Connection: Tunnel + No authentication；临时 WebCodex Bearer 留在本机，由
+`CONTROL_PLANE_API_KEY`，然后运行 `zxcz share --tunnel openai`。ChatGPT 使用
+Connection: Tunnel + No authentication；临时 zxcz-runner Bearer 留在本机，由
 原生 Rust Tunnel client 在内存中注入。
 
 对于通过 OpenAI Secure Tunnel 访问的长期 **loopback-only** Server，可以设置
-`WEBCODEX_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT=true`，从而信任由明确允许的本地 tunnel
-credential 认证的 ChatGPT host-file rewrite。WebCodex Desktop 自 v0.4.2 起会为它自己管理的
-本机 loopback Server 默认写入该值；已有显式配置不会被覆盖。该例外仅在 `WEBCODEX_ADDR`
+`ZXCZ_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT=true`，从而信任由明确允许的本地 tunnel
+credential 认证的 ChatGPT host-file rewrite。zxcz-runner Desktop 自 v0.4.2 起会为它自己管理的
+本机 loopback Server 默认写入该值；已有显式配置不会被覆盖。该例外仅在 `ZXCZ_ADDR`
 解析为 loopback，且当前 credential 是普通 user API token，或 Desktop regular Tunnel 使用的
-已配置 Server bootstrap credential 时生效。regular Tunnel 从本机 `WEBCODEX_TOKEN` 配置派生
+已配置 Server bootstrap credential 时生效。regular Tunnel 从本机 `ZXCZ_TOKEN` 配置派生
 该 credential，并只把它注入原生 Tunnel 的固定本地 Authorization；用户不应复制或暴露该
 credential。独立/network-accessible Server 仍默认关闭，不应使用它替代 OAuth。
 
@@ -326,11 +326,11 @@ credential。独立/network-accessible Server 仍默认关闭，不应使用它�
 如果仅监听 loopback 的 Desktop Server 通过本地 HTTP 代理访问外网，并且 OpenAI
 附件域名被代理 DNS 解析成 Fake-IP，可信 tunnel 已通过 Fake-IP 准入检查后，
 直接建立 TLS 连接仍可能失败。运维者可以在 Server 环境中显式设置
-`WEBCODEX_OPENAI_FILE_IMPORT_PROXY=http://127.0.0.1:PORT`，然后重启 Server；
+`ZXCZ_OPENAI_FILE_IMPORT_PROXY=http://127.0.0.1:PORT`，然后重启 Server；
 也支持 `http://[::1]:PORT`。该配置默认关闭，只作用于可信本机 MCP 来源的
 OpenAI 附件域名，不会代理普通 trusted MCP URL 或远程认证导入。
 TLS 证书验证和禁止重定向仍然生效。不过，HTTP CONNECT 代理会自行选择上游地址，
-不会使用 WebCodex 直连模式固定的 DNS 地址，因此只能配置自己控制且信任的本机代理。
+不会使用 zxcz-runner 直连模式固定的 DNS 地址，因此只能配置自己控制且信任的本机代理。
 配置不接受远程代理地址、带凭据的 URL 或主机名形式的代理端点。
 
 如果在外部隧道后运行仅监听回环地址的 Server，请先验证本地 `/health` 与 OAuth 元数据，再创建远端 Connector。
@@ -341,7 +341,7 @@ Stateless MCP 2026 请求声明 MCP Apps HTML 支持时，`list_jobs`、
 `read_validation_summary`、`read_git_review_summary` 可以展示有界只读的里程碑卡片。
 Job 卡片突出活跃或需要关注的 Job；验证和已提交区间评审卡片不包含原始日志或 Diff。
 这些静态卡片不轮询、重试或调用工具；高频观察与验证继续使用 Host 原生展示。
-`WEBCODEX_MCP_APPS_ENABLED=false` 关闭 App metadata/resources，不禁用底层普通工具。
+`ZXCZ_MCP_APPS_ENABLED=false` 关闭 App metadata/resources，不禁用底层普通工具。
 
 实时 Work Result 卡片和专用文档阅读器分别使用显式 App 读取路径。
 历史 [Host 续接实验](agent/mcp-app-continuation-experiments.md) 不会把里程碑卡片
@@ -394,12 +394,13 @@ descriptor 更新后刷新 Host schema 并重新打开缓存卡片。展示入�
 走长期 shared-key 路径：
 
 ```bash
-webcodex connect https://webcodex.example --key-file /private/path/shared-key
+zxcz connect https://zxcz.example --key-file /private/path/shared-key
 ```
 
 `connect` 会启动/复用本地 Runner，并在连接验证完成后输出 MCP URL 与 credential source。
 这与刚完成 Docker bootstrap 的自托管 Server enrollment 不同：bootstrap administrator token
-保留在 Server 机器上，由 Server 创建短期 pairing code，再在仓库机器上执行 `webcodex login`。
+保留在 Server 机器上，由 Server 通过 `zxcz tokens create` / `zxcz runner-tokens create` 签发凭据，
+再在仓库机器上执行 `zxcz runner init`。
 自托管见[部署指南](DEPLOYMENT.zh-CN.md)。
 
 Bearer/shared-key 是最简单的路径。客户端要求 OAuth 时，使用 `share --auth oauth` 或
@@ -416,7 +417,7 @@ OAuth 仍是独立的高级身份路径。
 
 Adaptive Runtime（包括 ChatGPT）的 Goal、Agent 续跑和 Job 续跑入口需要显式启用。
 CLI 只负责执行，不开放这些工作流入口；既有 CLI 配置字段仍可读取，但不能重新开放工作流。在 Server 的既有环境配置中设置
-`WEBCODEX_MCP_TOOL_EXPOSURE`，值为闭合 JSON：
+`ZXCZ_MCP_TOOL_EXPOSURE`，值为闭合 JSON：
 
 ```json
 {
@@ -433,8 +434,8 @@ CLI 只负责执行，不开放这些工作流入口；既有 CLI 配置字段�
 
 Server 在启动前一次性读取并验证配置。运维修改后需要重启 Server，并在 Host
 刷新工具目录或重新连接。示例只为精确匹配的已认证 OAuth 客户端启用完整工作流，
-所以线上 ChatGPT 无需自定义请求头。`X-WebCodex-MCP-Surface: cli` 仍按请求选择
-CLI surface。客户端未提供的 surface 继承部署默认；提供的 surface 完整替换默认，
+所以线上 ChatGPT 无需自定义请求头。`X-Zxcz-MCP-Surface: zxcz-v1` 按请求选择
+规范 A+ `zxcz-v1` surface。客户端未提供的 surface 继承部署默认；提供的 surface 完整替换默认，
 其中省略的布尔开关为 false。不会根据客户端名称、`clientInfo`、Window、Session
 或之前的请求推断覆盖配置。
 
@@ -456,10 +457,10 @@ follow-up 不再指向不可用目标，direct/gateway 调用也不能启用该�
 字节，不含空白或控制字符。未知字段、重复客户端、JSON 格式或类型错误会拒绝启动；
 诊断不输出输入值或 client id。运维状态仅报告 surface 默认和覆盖条目数量。
 原有 scope 过滤、canonical business schema、所有权、generation/revision fence、
-effect 检查和独立 Host 审核要求继续适用。`WEBCODEX_MCP_COMPACT_SCHEMAS` 控制
-schema 详略，`WEBCODEX_MCP_APPS_ENABLED` 独立控制 App 准入，两者都不会隐式启用
-工作流工具。暴露配置也独立于 `WEBCODEX_GOAL_WORKFLOW` 偏好和
-`WEBCODEX_MCP_APP_RESUME_MODE` readiness 策略。
+effect 检查和独立 Host 审核要求继续适用。`ZXCZ_MCP_COMPACT_SCHEMAS` 控制
+schema 详略，`ZXCZ_MCP_APPS_ENABLED` 独立控制 App 准入，两者都不会隐式启用
+工作流工具。暴露配置也独立于 `ZXCZ_GOAL_WORKFLOW` 偏好和
+`ZXCZ_MCP_APP_RESUME_MODE` readiness 策略。
 
 ### Tool result framing
 
@@ -467,11 +468,11 @@ schema 详略，`WEBCODEX_MCP_APPS_ENABLED` 独立控制 App 准入，两者都�
 
 对于标准客户端的命令失败（`isError=true`、`tool_failure=false`，且 `failure_kind=command_exit_nonzero` 或 `timeout`），`content[0].text` 还会包含可用的 stdout/stderr 尾部日志，让隐藏结构化错误的 host 仍能诊断命令。每路复用现有命令日志上限：12,000 个 Unicode 字符（最多 48,000 个 UTF-8 字节），另加简短标签；上游或呈现阶段发生截断时均标记 `[truncated]`。空且未截断的日志不附加。这项纯文本投影保留结构化错误的精简形式、执行状态、重试指引及成功回执。OpenAI 失败兼容模式沿用原有呈现；文本 JSON 兼容模式只输出 JSON 副本，不再额外附加日志段。
 
-普通 client 保持标准 MCP `isError` 语义。对于 `_meta["io.modelcontextprotocol/clientInfo"].name` 精确等于 `openai-mcp`（不限版本）的请求，MCP adapter 会对 WebCodex-owned canonical `ToolResult` failure 应用 **OpenAI structured-failure compatibility projection**：presentation 使用 `isError=false`，但 `structuredContent.success=false` 仍是业务结果的 authoritative truth，完整 output/error 也继续保留。当前 OpenAI Host 会把 `isError=true` 提升成异常而不暴露 `structuredContent`；该兼容层用于保留 machine-actionable failure/recovery data，Host 行为修复后即可移除。JSON-RPC/protocol error 仍然是真错误，第三方 MCP/Plugin passthrough result 也继续保留 provider 自己的语义。
+普通 client 保持标准 MCP `isError` 语义。对于 `_meta["io.modelcontextprotocol/clientInfo"].name` 精确等于 `openai-mcp`（不限版本）的请求，MCP adapter 会对 zxcz-runner-owned canonical `ToolResult` failure 应用 **OpenAI structured-failure compatibility projection**：presentation 使用 `isError=false`，但 `structuredContent.success=false` 仍是业务结果的 authoritative truth，完整 output/error 也继续保留。当前 OpenAI Host 会把 `isError=true` 提升成异常而不暴露 `structuredContent`；该兼容层用于保留 machine-actionable failure/recovery data，Host 行为修复后即可移除。JSON-RPC/protocol error 仍然是真错误，第三方 MCP/Plugin passthrough result 也继续保留 provider 自己的语义。
 
-Gemini 可能只向模型展示工具结果中的文本。在默认 Adaptive surface 上，当次 `tools/call` 请求的 HTTP 头为 `User-Agent: Google` 时，普通 WebCodex 工具会将完整的 `structuredContent` JSON 同时写入 `content[0].text`。即使请求没有 `_meta`，适配器也能按当次请求选择格式。该请求头仅用于文本呈现。ChatGPT、其他客户端及未发送 User-Agent 的请求默认收到简短文本。
+Gemini 可能只向模型展示工具结果中的文本。在默认 Adaptive surface 上，当次 `tools/call` 请求的 HTTP 头为 `User-Agent: Google` 时，普通 zxcz-runner 工具会将完整的 `structuredContent` JSON 同时写入 `content[0].text`。即使请求没有 `_meta`，适配器也能按当次请求选择格式。该请求头仅用于文本呈现。ChatGPT、其他客户端及未发送 User-Agent 的请求默认收到简短文本。
 
-将 `WEBCODEX_MCP_TEXT_JSON_COMPAT` 留空（未设置）或设为 `false` 即可启用自动选择。设为 `true` 会强制为所有客户端的普通工具结果附加 JSON 文本副本，适用于隐藏结构化结果的 Claude Custom Connector 等场景。原生图片、资源链接、App 专用内容和第三方透传使用各自的封装。
+将 `ZXCZ_MCP_TEXT_JSON_COMPAT` 留空（未设置）或设为 `false` 即可启用自动选择。设为 `true` 会强制为所有客户端的普通工具结果附加 JSON 文本副本，适用于隐藏结构化结果的 Claude Custom Connector 等场景。原生图片、资源链接、App 专用内容和第三方透传使用各自的封装。
 
 Result 中的 recovery 字段只描述下一次**显式**调用的安全建议，不授予 authority，也不会触发 hidden retry。尤其是 uncertain outcome，必须先 reconcile，再决定是否重复 effect。
 
@@ -479,7 +480,7 @@ Result 中的 recovery 字段只描述下一次**显式**调用的安全建议�
 
 hosted Server 可以通过同一个 `/mcp` 暴露 Runner-owned 本地 stdio MCP provider。有权限的 caller 使用单一 `mcp_tool` 来 list、describe、call 已配置 provider；provider process/instance identity 与 schema-revision state 都留在内部。
 
-在 Runner 的 `[mcp]` 中配置 provider。访问需要显式 `mcp:local` permission；hosted OAuth client 通过 `webcodex connect ... --oauth-local-mcp` opt in。Provider compatibility 细节见 [Runner](RUNNER.zh-CN.md#provider-side-gateway-v1-compatibility)。
+在 Runner 的 `[mcp]` 中配置 provider。访问需要显式 `mcp:local` permission；hosted OAuth client 通过 `zxcz connect ... --oauth-local-mcp` opt in。Provider compatibility 细节见 [Runner](RUNNER.zh-CN.md#provider-side-gateway-v1-compatibility)。
 
 ### Managed SSH resource 接入
 
@@ -491,7 +492,7 @@ replacement Runner，也不会在 uncertain outcome 后自动 replay。Raw SSH t
 再重新 `list`，之后才能在 Workflow Session 中选择该资源。
 
 该 surface 需要可选 `ssh:local` permission，不属于普通 hosted OAuth baseline；通过
-`webcodex connect ... --oauth-local-ssh` 显式 opt in。Static/managed 语义与 PersistentShell
+`zxcz connect ... --oauth-local-ssh` 显式 opt in。Static/managed 语义与 PersistentShell
 边界见 [Runner](RUNNER.zh-CN.md#ssh-会话资源高级)。
 
 ### OAuth2
@@ -502,7 +503,7 @@ replacement Runner，也不会在 uncertain outcome 后自动 replay。Raw SSH t
 
 Browser Use 的 shared-key OAuth delegation 需要在 `connect --auth oauth` 时显式指定 `--oauth-browser-permissions`，仅追加 `browser:read`、`browser:control`、`browser:launch`。默认 baseline 不包含 Browser scope；Browser 与 `--oauth-computer-permissions` 相互独立，也不使用 Computer consent checkbox。已有 client 不会自动扩权，历史窄权限仅追加显式选择的类别。scope ceiling 变化会撤销旧 grants 并要求重新授权；复用已启用 Browser 的 profile 时必须继续携带该 flag。
 
-`read_tool_trace` 要求 credential-level admin authority 和 Stateless MCP 2026 trace-diagnostics capability。admin PAT 授权自己拥有的 managed-user client 后，OAuth connection 获得内部 admin authority；tools/list、manifest discovery、direct call 与 `call_runtime_tool` 均走同一 admin scope 检查。`admin` 仍不进入 requestable scopes 或公开 OAuth response，普通 OAuth 拒绝也不会提示申请 `admin` scope。shared-key/project-share OAuth 不具备该 authority。升级前的 ChatGPT/NewWebCodex connection 需要这样重新授权一次，此后 refresh rotation 保留 authority。参见[认证模型](AUTH_MODEL.zh-CN.md#oauth2)。
+`read_tool_trace` 要求 credential-level admin authority 和 Stateless MCP 2026 trace-diagnostics capability。admin PAT 授权自己拥有的 managed-user client 后，OAuth connection 获得内部 admin authority；tools/list、manifest discovery、direct call 与 `call_runtime_tool` 均走同一 admin scope 检查。`admin` 仍不进入 requestable scopes 或公开 OAuth response，普通 OAuth 拒绝也不会提示申请 `admin` scope。shared-key/project-share OAuth 不具备该 authority。升级前的 ChatGPT/Newzxcz-runner connection 需要这样重新授权一次，此后 refresh rotation 保留 authority。参见[认证模型](AUTH_MODEL.zh-CN.md#oauth2)。
 
 Project-first `share --auth oauth` 仍绑定本次临时 share 环境。Managed-user OAuth 是另一条高级流程（`connect --auth managed-oauth`）。OAuth credential 永远不能用于 Runner transport。
 
@@ -511,13 +512,13 @@ Credential 与 scope 模型见[认证](AUTH_MODEL.zh-CN.md#oauth2)。
 ### Grok Custom Connector（OAuth）
 
 Grok 支持自定义 MCP Connector，并可完成 MCP Server 要求的 OAuth 流程。对于
-自托管 WebCodex Server，先通过公网 HTTPS 暴露
+自托管 zxcz-server，先通过公网 HTTPS 暴露
 `https://your-domain.example/mcp`，并启用 OAuth：
 
 ```text
-WEBCODEX_OAUTH2_ENABLED=true
-WEBCODEX_OAUTH2_ISSUER=https://your-domain.example
-WEBCODEX_PUBLIC_URL=https://your-domain.example
+ZXCZ_OAUTH2_ENABLED=true
+ZXCZ_OAUTH2_ISSUER=https://your-domain.example
+ZXCZ_PUBLIC_URL=https://your-domain.example
 ```
 
 当前 Grok Web Connector 流程（2026 年 8 月已验证）使用以下 redirect URI，注册时
@@ -532,7 +533,7 @@ https://grok.com/connectors-oauth-exchange-code/
 
 ```bash
 curl -fsS -X POST https://your-domain.example/api/oauth/clients/create \
-  -H "Authorization: Bearer $WEBCODEX_PAT" \
+  -H "Authorization: Bearer $ZXCZ_PAT" \
   -H "Content-Type: application/json" \
   -d '{"name":"Grok MCP","redirect_uris":["https://grok.com/connectors-oauth-exchange-code/"],"allowed_scopes":["runtime:read","project:read","project:write","job:run"]}'
 ```
@@ -549,15 +550,15 @@ curl -fsS -X POST https://your-domain.example/api/oauth/clients/create \
 | Scopes | `runtime:read`、`project:read`、`project:write`、`job:run`、`offline_access` |
 | Token Auth Method | `client_secret_post` |
 
-WebCodex 会公布 PKCE `S256`；Grok 可以同时使用 PKCE 与
-`client_secret_post`。对于已经注册 client secret 的 WebCodex OAuth client，不要选
+zxcz-runner 会公布 PKCE `S256`；Grok 可以同时使用 PKCE 与
+`client_secret_post`。对于已经注册 client secret 的 zxcz-runner OAuth client，不要选
 `none (PKCE only)`。`offline_access` 是用于 refresh token 的协议级 scope，不会写进
 OAuth client 的 `allowed_scopes` 权限列表。MCP Protected Resource Metadata 会省略
 `scopes_supported`，因为不同的预注册 client 可能有不同的 scope 上限。通用 MCP 客户端
-因此可以省略 `scope`，由 WebCodex 把授权请求默认到该 client 已注册的
+因此可以省略 `scope`，由 zxcz-runner 把授权请求默认到该 client 已注册的
 `allowed_scopes`。
 
-打开 WebCodex Authorization 页面后，用希望 Grok 代表的用户当前有效 PAT
+打开 zxcz-runner Authorization 页面后，用希望 Grok 代表的用户当前有效 PAT
 （`wc_pat_*`）登录。Runner token（`wc_agent_*`）不是用户登录 token。最终签发的
 OAuth access token 会绑定到该用户，同时继续受 client 注册权限和本次请求 scopes
 约束。
@@ -565,9 +566,9 @@ OAuth access token 会绑定到该用户，同时继续受 client 注册权限�
 常见错误：
 
 - **Save & Connect 为灰色：** Grok 在启动 OAuth 前要求 Client ID 已填写。
-- **`invalid token`：** PAT 必须能在当前这台 WebCodex Server 的数据库中通过认证；
+- **`invalid token`：** PAT 必须能在当前这台 zxcz-server 的数据库中通过认证；
   不要使用 Runner token，也不要使用旧 Server/旧数据库遗留的 stale PAT。
-- **`invalid scope`：** 每个 WebCodex permission scope 都必须包含在该 OAuth client
+- **`invalid scope`：** 每个 zxcz-runner permission scope 都必须包含在该 OAuth client
   的 `allowed_scopes` 中。普通 Grok MCP 接入不需要 `account:manage`；
   `offline_access` 作为协议级 scope 单独接受。
 - **redirect mismatch：** redirect URI 必须与注册值逐字一致，包括路径和末尾 `/`。
@@ -577,7 +578,7 @@ Grok Custom MCP UI 与可用范围以 xAI 的
 
 ## Project-scoped ordinary runtime
 
-`webcodex run` 与 `webcodex share` 绑定一个已配置仓库，启动本地 Server + Runner，并暴露普通 Adaptive Runtime。临时或持久的 Project Credential 是 authentication / ProjectGrant 边界，不会选择第二套 capability surface。
+`zxcz run` 与 `zxcz share` 绑定一个已配置仓库，启动本地 Server + Runner，并暴露普通 Adaptive Runtime。临时或持久的 Project Credential 是 authentication / ProjectGrant 边界，不会选择第二套 capability surface。
 
 典型 coding 流程是：
 
@@ -621,11 +622,11 @@ Rust `project_validate(action="check"|"lint"|"test")` 可选传入 `dependency_r
 
 Rust `project_build` 可选 `dependency_resolution_policy: "offline"`，Runner 生成规范的 `cargo build --offline`，并可独立组合 `--locked`。省略此字段保持原有命令及执行身份。非 Rust 构建必须在运行前明确拒绝，依赖缓存缺失时正常失败，绝不自动重试在线构建。planning 和 Job 准入两处都要求 additive `project_dependency_resolution_offline_v1` capability；原有 artifact 观察和持久 Job 恢复语义不变。这不是 OS 网络沙盒，构建脚本仍可能访问网络。
 
-`project_build` 在 planning 与 typed Job admission 两处都要求 additive `project_build_v1` Runner capability；Go project-build Job 准入还额外要求 `project_go_single_module_v1`。显式 Python planning 和每次 Python Job 准入要求 additive `project_build_python_v1`，旧 Runner 缺省为 false。Job 准入会重新规划 registered project/root、recipe、manifest/lock provenance、package scope 与 canonical invocation；若经过本地排队，worker 会在原生进程执行前再次核验同一个计划。计划 stale 时以 `not_started` 拒绝并释放 Job 槽位，不会静默重建或执行过期意图。长构建继续使用同一个 durable Job，并返回普通的 sparse pending continuation；pending 绝不授权 retry/redispatch。这个 closed gateway 限制的是 WebCodex 自己的命令权限，并不是 OS sandbox：Cargo/Go/Python/Node 构建逻辑以及项目 build script 仍可能产生自己的文件系统或网络副作用。超出 v1 contract 的构建继续显式使用 lower-level execution 工具。 Python 终态成功可包含 `build_artifacts`：默认 `dist/` 目录内最多 16 个现存普通文件（总计不超过 256 MiB），通过已有 artifact reader 记录 Project-relative path、大小、SHA-256 和 MIME。这些观察可包含旧构建文件；不证明本 Job 创建文件、package correctness 或 source freshness。原生退出码为 0 但未观察到 sdist 和 wheel 时，报告 `build_artifacts_missing` 并保留原生退出码。恢复时历史缺失 metadata 仍为 unknown，已知观察由同一个 Job 保留。符号链接、逃逸或敏感输出路径 fail closed。文件内容通过现有 artifact tools 读取或导出。
+`project_build` 在 planning 与 typed Job admission 两处都要求 additive `project_build_v1` Runner capability；Go project-build Job 准入还额外要求 `project_go_single_module_v1`。显式 Python planning 和每次 Python Job 准入要求 additive `project_build_python_v1`，旧 Runner 缺省为 false。Job 准入会重新规划 registered project/root、recipe、manifest/lock provenance、package scope 与 canonical invocation；若经过本地排队，worker 会在原生进程执行前再次核验同一个计划。计划 stale 时以 `not_started` 拒绝并释放 Job 槽位，不会静默重建或执行过期意图。长构建继续使用同一个 durable Job，并返回普通的 sparse pending continuation；pending 绝不授权 retry/redispatch。这个 closed gateway 限制的是 zxcz-runner 自己的命令权限，并不是 OS sandbox：Cargo/Go/Python/Node 构建逻辑以及项目 build script 仍可能产生自己的文件系统或网络副作用。超出 v1 contract 的构建继续显式使用 lower-level execution 工具。 Python 终态成功可包含 `build_artifacts`：默认 `dist/` 目录内最多 16 个现存普通文件（总计不超过 256 MiB），通过已有 artifact reader 记录 Project-relative path、大小、SHA-256 和 MIME。这些观察可包含旧构建文件；不证明本 Job 创建文件、package correctness 或 source freshness。原生退出码为 0 但未观察到 sdist 和 wheel 时，报告 `build_artifacts_missing` 并保留原生退出码。恢复时历史缺失 metadata 仍为 unknown，已知观察由同一个 Job 保留。符号链接、逃逸或敏感输出路径 fail closed。文件内容通过现有 artifact tools 读取或导出。
 
 Adaptive Runtime 可以把常用工具直接暴露，把 long-tail 工具通过 `call_runtime_tool` 暴露。direct/gateway 只影响 model exposure，不改变 schema validation、OAuth scope、Project authority、permission policy、Runner capability、Session fence 或 tool effects。
 
-在对应工作流分组启用后，九个持久 Agent 和 Goal 操作遵循更严格的 Host 暴露契约：`create_agent_identity`、`rotate_agent_continuation_endpoint`、`list_agent_identities`、`prepare_goal_workflow`、`get_goal`、`checkpoint_goal`、`update_goal`、`bootstrap_agent_conversation` 和 `consume_agent_wake` 分别以独立 Host tool 暴露，并携带canonical 输入 schema、准确的 effect annotations 和适用的 OAuth 要求。开始新的试用前，Host 必须正常审核这些工具。如果 Host 未加载或拒绝某个专用 descriptor，WebCodex 不会改用 `call_runtime_tool`；该 generic route 不是这些操作的 fallback。`_wc.control` 中对应的 Goal checkpoint、Wake 消费和 Goal 完成表达也会在任何主调用或 sidecar 副作用发生前被拒绝，必须使用独立的 canonical 工具。这一有限阶段不声称其他 Plugin 操作也已满足独立审查要求。此暴露策略不授予 authority，也不保证 Host 接受调用，并且不改变各操作现有的 authentication、OAuth scopes、permissions、ownership、lifecycle、replay-safety 或 effect checks。此前 Host 拒绝的原因仍未知；本契约不声称已经解决该问题。其他普通 direct tools 保留现有 gateway fallback，hidden App methods 仍保持隐藏。
+在对应工作流分组启用后，九个持久 Agent 和 Goal 操作遵循更严格的 Host 暴露契约：`create_agent_identity`、`rotate_agent_continuation_endpoint`、`list_agent_identities`、`prepare_goal_workflow`、`get_goal`、`checkpoint_goal`、`update_goal`、`bootstrap_agent_conversation` 和 `consume_agent_wake` 分别以独立 Host tool 暴露，并携带canonical 输入 schema、准确的 effect annotations 和适用的 OAuth 要求。开始新的试用前，Host 必须正常审核这些工具。如果 Host 未加载或拒绝某个专用 descriptor，zxcz-runner 不会改用 `call_runtime_tool`；该 generic route 不是这些操作的 fallback。`_wc.control` 中对应的 Goal checkpoint、Wake 消费和 Goal 完成表达也会在任何主调用或 sidecar 副作用发生前被拒绝，必须使用独立的 canonical 工具。这一有限阶段不声称其他 Plugin 操作也已满足独立审查要求。此暴露策略不授予 authority，也不保证 Host 接受调用，并且不改变各操作现有的 authentication、OAuth scopes、permissions、ownership、lifecycle、replay-safety 或 effect checks。此前 Host 拒绝的原因仍未知；本契约不声称已经解决该问题。其他普通 direct tools 保留现有 gateway fallback，hidden App methods 仍保持隐藏。
 
 已删除的 ProjectConnector capability 名称（`task_start`、`files_read`、`edits_apply`、`task_finish` 等）不会作为 runtime 工具的 compatibility alias 保留。请使用当前 `tools/list` / `read_tool_manifest` 返回的 ToolRuntime 名称。
 
@@ -660,7 +661,7 @@ Adaptive Stateless MCP 2026 的执行工具可通过 `_wc.compact_execution=true
 按条目处理），同时保留日志、恢复和协作义务。只有 `outcome=passed` 才能证明执行成功；
 工具接受请求或成功返回观察结果本身不能证明成功。该选项不会等待或重试命令。
 
-长时间 command 与 validation 使用 canonical WebCodex Job。发起调用返回 exact Job 后，用 `observe_jobs` 观察同一个 Job；只有 Job identity 确实丢失时才用 `list_jobs` 恢复，不要重复启动。Jobs 不再包装成 MCP Tasks，WebCodex 也不再 advertise 原 Connector-specific MCP Tasks extension。
+长时间 command 与 validation 使用 canonical zxcz-runner Job。发起调用返回 exact Job 后，用 `observe_jobs` 观察同一个 Job；只有 Job identity 确实丢失时才用 `list_jobs` 恢复，不要重复启动。Jobs 不再包装成 MCP Tasks，zxcz-runner 也不再 advertise 原 Connector-specific MCP Tasks extension。
 
 ChatGPT/model turn 与一次 MCP observation request 都不拥有 Job 的生命周期。因此 Host 侧
 出现 `Thinking stopped` / `Thinking failed`、request timeout 或 observation 中断，
@@ -673,7 +674,7 @@ terminal wait 可以提供 best-effort Host continuation，但 Host 接受 conti
 ## 第一个安全 prompt
 
 ```text
-Use the configured WebCodex project. Inspect README.md and summarize the
+Use the configured zxcz-runner project. Inspect README.md and summarize the
 project structure. Do not edit files or run commands.
 ```
 
@@ -734,11 +735,11 @@ MCP CLI 与 Adaptive 默认 `summary_only=true`，保留精确身份、路径、
 
 | 错误码 | 含义 | 处理 |
 | --- | --- | --- |
-| `project_not_configured` | 没有 canonical setup | 运行 `webcodex setup` |
+| `project_not_configured` | 没有 canonical setup | 运行 `zxcz setup` |
 | `project_credential_invalid` | 私有 Project Credential 缺失或不匹配 | 恢复两个匹配的私有文件或重建 profile |
 | `project_credential_rejected` | 可达 server 拒绝了该凭据 | 恢复与 server 匹配的凭据 |
 | `workspace_unavailable` | 配置的 Git 工作区不可用 | 恢复工作区，再运行 doctor |
-| `server_unreachable` / `agent_offline` | 项目 Runner/runtime 不可用 | 运行 `webcodex run` / `webcodex doctor` |
+| `server_unreachable` / `agent_offline` | 项目 Runner/runtime 不可用 | 运行 `zxcz run` / `zxcz doctor` |
 | `required_capability_unavailable` | 当前 Runner/runtime 缺少所需 coding capability | 升级所有二进制 |
 | `project_registry_scope_denied` | Project-scoped credential 尝试扩张或修改其授权可见范围之外的 Project registry | 使用已可见的 Project，或使用 `work_on_project(mode=worktree)` |
 
@@ -811,7 +812,7 @@ Rust/Go 构建使用当前 `project_build`；项目级验证不会执行修改�
 
 ### ChatGPT 文件桥接
 
-当当前 MCP protocol/host admission 允许 artifact capability 时，WebCodex 支持双向的 host-native 文件传输，不需要把完整二进制经由模型文本搬运：
+当当前 MCP protocol/host admission 允许 artifact capability 时，zxcz-runner 支持双向的 host-native 文件传输，不需要把完整二进制经由模型文本搬运：
 
 - `import_host_files` 通过 ChatGPT host 的
   `openai/fileParams` 导入 1..10 个文件。它既适用于用户选择的当前会话附件，也
@@ -848,12 +849,12 @@ operator/gateway primitive 保留。旧的 `export_project_artifact` compatibili
 等 Office artifact 与 PDF 仍复用同一底层 artifact transport，因此在支持这些 host
 能力的 ChatGPT 中，可以在 project 与 host 之间直接传递，而不需要模型手工搬运 Base64。
 
-请阅读 [Coding 工作流](CODING_WORKFLOW.zh-CN.md)，使用 canonical `work_on_project` bootstrap / behavioral role 心智模型，并遵循其中的 validation/closeout guidance。运维工具见 [架构](ARCHITECTURE.md) 与 `webcodex` CLI。
+请阅读 [Coding 工作流](CODING_WORKFLOW.zh-CN.md)，使用 canonical `work_on_project` bootstrap / behavioral role 心智模型，并遵循其中的 validation/closeout guidance。运维工具见 [架构](ARCHITECTURE.md) 与 `zxcz` CLI。
 
 ## Goal 与 Agent 续接时序诊断
 
-当前资源为 `ui://webcodex/goal-plan/v11`（App 11.0.0）与
-`ui://webcodex/agent-continuation/v25`（App 25.0.0），旧资源别名被拒绝。
+当前资源为 `ui://zxcz/goal-plan/v11`（App 11.0.0）与
+`ui://zxcz/agent-continuation/v25`（App 25.0.0），旧资源别名被拒绝。
 Goal Plan 和 Agent Continuation 卡片提供 **Enable timing diagnostics**，默认关闭。
 每个 View 本地最多保留 64 条时序记录：计划与实际轮询延迟、单调时钟测量的 RPC
 开始/完成/错误耗时、可见性与卸载。Agent 环形缓冲区还围绕现有 `ui/message`
@@ -865,7 +866,7 @@ Goal Plan 和 Agent Continuation 卡片提供 **Enable timing diagnostics**，�
 浏览器持久化、模型消息、时间权威或调度器。Goal 诊断可附带已有的有界 `app_call_id`；
 MCP 适配器验证并移除该字段后才进入 ToolRuntime。Agent 调用保留现有的关联方式。
 
-运维可单独启用 `WEBCODEX_TOOL_REQUEST_TRACE=metadata`，用这些 ID 关联已有的请求
+运维可单独启用 `ZXCZ_TOOL_REQUEST_TRACE=metadata`，用这些 ID 关联已有的请求
 开始/完成记录。`goal_sync_timing` 记录封闭的核对原因、有效活动年龄、覆盖情况与
 运行中请求数；执行到持久化观测检查时还记录观测年龄与 75 秒租约剩余量。
 `continuation_identity` 用已有 Event/Wake/Attempt ID 关联创建、分发和精确消费。

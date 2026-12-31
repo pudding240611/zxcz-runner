@@ -1,10 +1,10 @@
 # Model-facing tool contract guidelines
 
-Status: standing design guidance for current WebCodex development.
+Status: standing design guidance for current zxcz-runner development.
 
-This document defines the default style for model-facing WebCodex tools. It is
+This document defines the default style for model-facing zxcz-runner tools. It is
 about **turn economy without semantic shortcuts**: a model/tool round trip should
-pay for a real decision, effect, or observation that WebCodex cannot determine
+pay for a real decision, effect, or observation that zxcz-runner cannot determine
 mechanically. It should not be spent correcting a harmless parameter that the
 runtime can normalize without changing meaning.
 
@@ -46,7 +46,7 @@ literals instead of an ad-hoc Python or sed global rewrite. It does not infer
 the count, choose an occurrence, use regex, or expand across a glob.
 
 A tool should reject an input when the model must make a new semantic decision.
-If WebCodex already knows the only safe interpretation, prefer deterministic
+If zxcz-runner already knows the only safe interpretation, prefer deterministic
 normalization and continue the requested work.
 
 The practical test is:
@@ -161,7 +161,7 @@ Unknown spellings such as `timeout`, `workdir`, `command_args`, and
 `command` for `script` still fail closed. Successful normalization returns a
 short `input_normalization` code and hint without replaying the raw payload.
 
-Do not spend a model turn on a repair WebCodex can prove locally.
+Do not spend a model turn on a repair zxcz-runner can prove locally.
 
 Prefer:
 
@@ -186,7 +186,7 @@ empty/no-op edits, and recovery metadata that already proves one exact direct
 retry. If the runtime cannot prove the repair, it must ask for a new observation
 or reject rather than guess.
 
-This rule never authorizes WebCodex to infer missing authority, invent a Workflow
+This rule never authorizes zxcz-runner to infer missing authority, invent a Workflow
 Session, auto-ACK model context, choose a destructive target, or reinterpret an
 uncertain effect. Those are semantic decisions, not mechanical repair.
 
@@ -567,7 +567,7 @@ target.
 
 HostReview is a static per-definition exposure reason, not a client profile or
 request-time override. MCP may omit the corresponding workflow group through
-[`WEBCODEX_MCP_TOOL_EXPOSURE`](../MCP.md#optional-workflow-tools-per-client);
+[`ZXCZ_MCP_TOOL_EXPOSURE`](../MCP.md#optional-workflow-tools-per-client);
 enabling it exposes the canonical dedicated tools on Adaptive. The execution-only CLI surface excludes these workflow tools even when legacy CLI flags are enabled. Disabling
 it must not translate HostReview into a gateway fallback. Its no-fallback rule is
 specific to the nine tools listed above. It does not change ordinary Direct fallback behavior, generic gateway
@@ -591,7 +591,7 @@ protocol-capability gated.
 `present_work_result` and `present_goal_plan` remain Direct with Presentation
 reason. `import_host_files` remains Direct with HostIntegration
 reason. Refresh cached Host schemas for this static descriptor change. Do not
-couple registration to `WEBCODEX_MCP_APP_RESUME_MODE` or `ModelWorkflowPolicy`.
+couple registration to `ZXCZ_MCP_APP_RESUME_MODE` or `ModelWorkflowPolicy`.
 
 Generated wait edges use the canonical Gateway wrapper; continuation presentation
 edges retain their exact Direct call in schema and value. MCP-added Job carrier

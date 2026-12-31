@@ -140,8 +140,10 @@ pub fn inspect_server_locations(
             Ok(pair) => pair,
             Err(_) => return failed(PathStatus::Invalid),
         };
-        if matches!(key.as_str(), "ZXCZ_DATA" | "ZXCZ_TOOL_REQUEST_TRACE_DIR")
-            && values.insert(key, value).is_some()
+        if matches!(
+            key.as_str(),
+            "ZXCZ_DATA" | "WEBCODEX_DATA" | "ZXCZ_TOOL_REQUEST_TRACE_DIR"
+        ) && values.insert(key, value).is_some()
         {
             return failed(PathStatus::Unconfirmed);
         }
@@ -149,6 +151,7 @@ pub fn inspect_server_locations(
     let data = PathBuf::from(
         values
             .get("ZXCZ_DATA")
+            .or_else(|| values.get("WEBCODEX_DATA"))
             .map(String::as_str)
             .unwrap_or("./data"),
     );
@@ -276,6 +279,26 @@ pub fn inspect_runner_locations(config: &Path, default_registry: &Path) -> Runne
     result
 }
 
+pub(crate) fn resolve_server_db_path(data_dir: &Path) -> PathBuf {
+    let canonical = data_dir.join("zxcz.db");
+    let legacy = data_dir.join("webcodex.db");
+    let probe = |path: &Path| match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(meta.len())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    };
+    let (Ok(canonical_len), Ok(legacy_len)) = (probe(&canonical), probe(&legacy)) else {
+        // Surface permission/IO failures on the canonical path when local_path_entry inspects it.
+        return canonical;
+    };
+    match (canonical_len, legacy_len) {
+        (Some(0), Some(l_len)) if l_len > 0 => legacy,
+        (Some(_), _) => canonical,
+        (None, Some(_)) => legacy,
+        (None, None) => canonical,
+    }
+}
+
 pub fn append_server_configuration_paths(
     inventory: &mut PathInventory,
     config: &Path,
@@ -295,6 +318,7 @@ pub fn append_server_configuration_paths(
     );
     let locations = inspect_server_locations(config, working_directory);
     if let Some(data) = resolved_location_path(&locations.data, working_directory) {
+        let db_path = resolve_server_db_path(&data);
         add(
             inventory,
             local_path_entry(
@@ -302,7 +326,7 @@ pub fn append_server_configuration_paths(
                 "server",
                 "server_database",
                 "derived",
-                &data.join("webcodex.db"),
+                &db_path,
                 PathKind::File,
                 SafetyCategory::Data,
             ),

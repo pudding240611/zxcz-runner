@@ -27,7 +27,7 @@ Escape。仅观察时不启用快捷键或边缘提示。
 
 ## 执行与恢复
 
-`webcodex-computer-control` 管理本机门禁和有界管理协议；`webcodex-computer` 保留原生目标
+`zxcz-computer-control` 管理本机门禁和有界管理协议；`zxcz-computer` 保留原生目标
 校验及 Browser 用户接管约束。Runner 与交互式 Helper 在请求准入和原生副作用入口使用
 同一门禁。恢复 Computer Control 不会解除 Browser 用户接管。
 
@@ -56,7 +56,7 @@ Escape。仅观察时不启用快捷键或边缘提示。
 Windows 本机管理管道只接受状态读取、暂停和恢复，限定交互式会话，拒绝远程管道客户端，
 授权创建账户和 LocalSystem。Desktop 校验服务端可执行文件和已观察的控制版本。
 管理管道独立于串行原生操作管道，不携带凭据、截图、窗口标题、输入文字或剪贴板内容。
-远程 Computer 工具不提供恢复入口。此门禁只约束 WebCodex Computer 操作，并不是
+远程 Computer 工具不提供恢复入口。此门禁只约束 zxcz-runner Computer 操作，并不是
 对另行授权的 Shell/脚本执行提供的操作系统沙箱。以相同交互式用户身份运行的代码
 仍可能通过原生系统接口输入，或访问仅限该账户的本机管理管道；因此不能将本机暂停
 表述为针对同账户不可信代码的安全隔离。

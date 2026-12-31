@@ -45,12 +45,12 @@ fn usage() -> &'static str {
      Environment:\n\
        ZXCZ_RUNNER_CONFIG         default config path override\n\
      Example runner.toml:\n\
-       server_url = \"https://v4.yyjeqhc.cn\"\n\
+       server_url = \"https://zxcz.example.com\"\n\
        token = \"...\"\n\
-       client_id = \"xrh\"\n\
-       display_name = \"XRH\"\n\
-       owner = \"yyjeqhc\"\n\
-       project_registry_dir = \"/root/.config/webcodex/project-registry\"\n\
+       client_id = \"example-runner\"\n\
+       display_name = \"Example Runner\"\n\
+       owner = \"example-user\"\n\
+       project_registry_dir = \"/root/.config/zxcz-runner/project-registry\"\n\
        poll_interval_ms = 1000\n\
 \n\
        [policy]\n\
@@ -99,7 +99,6 @@ where
             _ => {}
         }
     }
-    let runner_config_env = std::env::var("ZXCZ_RUNNER_CONFIG").ok();
     let mut config_path: Option<PathBuf> = None;
     let mut profile: Option<String> = None;
     let mut server_url = None;
@@ -156,6 +155,34 @@ where
     } else if let Some(profile) = profile {
         client_profile_runner_config(&profile)?
     } else {
+        let runner_config_env = if let Some(raw) = std::env::var_os("ZXCZ_RUNNER_CONFIG") {
+            let value = raw
+                .into_string()
+                .map_err(|_| "ZXCZ_RUNNER_CONFIG is not valid UTF-8".to_string())?;
+            if value.trim().is_empty() {
+                return Err(
+                    "ZXCZ_RUNNER_CONFIG is set but empty; unset it or provide a config path"
+                        .to_string(),
+                );
+            }
+            Some(value)
+        } else if let Some(raw) = std::env::var_os("WEBCODEX_RUNNER_CONFIG") {
+            let value = raw
+                .into_string()
+                .map_err(|_| "WEBCODEX_RUNNER_CONFIG is not valid UTF-8".to_string())?;
+            if value.trim().is_empty() {
+                return Err(
+                    "WEBCODEX_RUNNER_CONFIG is set but empty; unset it or provide a config path"
+                        .to_string(),
+                );
+            }
+            eprintln!(
+                "warning: WEBCODEX_RUNNER_CONFIG is deprecated; migrate to ZXCZ_RUNNER_CONFIG"
+            );
+            Some(value)
+        } else {
+            None
+        };
         runner_config_env
             .map(PathBuf::from)
             .map(Ok)
@@ -212,7 +239,7 @@ fn main() {
                 eprintln!("Runner configuration invalid or unreadable. Check the current configuration contract; use project_registry_dir, not projects_dir. No Runner was started.");
                 std::process::exit(2);
             }
-            println!("WebCodex Runner configuration valid");
+            println!("zxcz-runner configuration valid");
             return;
         }
         RunnerCliAction::Exit {

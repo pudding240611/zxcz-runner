@@ -10,7 +10,13 @@
 
 /data*
 /.env
+/.env.*
+/zxcz.env
+/zxcz.env.*
+/.zxcz*
 /webcodex.env
+/webcodex.env.*
+/.webcodex*
 /runner.toml
 /agent.toml
 /project-registry

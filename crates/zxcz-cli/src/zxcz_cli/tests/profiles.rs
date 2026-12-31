@@ -183,7 +183,7 @@ fn runner_init_explicit_output_without_profile_uses_default_project_registry_dir
     assert_eq!(opts.output, PathBuf::from("/tmp/a.toml"));
     assert_eq!(
         opts.project_registry_dir,
-        PathBuf::from(DEFAULT_INIT_PROJECT_REGISTRY_DIR)
+        PathBuf::from("/tmp/project-registry")
     );
 }
 
@@ -290,7 +290,7 @@ fn runner_status_explicit_paths_win_and_no_profile_uses_canonical_default() {
     );
     assert_eq!(
         default.service_file,
-        PathBuf::from("/etc/systemd/system/webcodex-runner.service")
+        PathBuf::from("/etc/systemd/system/zxcz-runner.service")
     );
     assert_eq!(default.user_token_file, None);
     assert_eq!(default.runner_token_file, None);
@@ -415,7 +415,7 @@ fn runner_service_scope_parsing_defaults_and_paths_are_deterministic() {
     );
     assert_eq!(
         user.service_file,
-        PathBuf::from("/tmp/alice-config/systemd/user/webcodex-runner.service")
+        PathBuf::from("/tmp/alice-config/systemd/user/zxcz-runner.service")
     );
     assert_eq!(user.working_directory, PathBuf::from("/home/alice"));
     assert!(!user.root_runner);
@@ -441,7 +441,7 @@ fn runner_service_scope_parsing_defaults_and_paths_are_deterministic() {
     assert_eq!(root.config, PathBuf::from("/etc/zxcz-runner/runner.toml"));
     assert_eq!(
         root.service_file,
-        PathBuf::from("/etc/systemd/system/webcodex-runner.service")
+        PathBuf::from("/etc/systemd/system/zxcz-runner.service")
     );
     assert!(root.root_runner);
 
@@ -490,7 +490,7 @@ fn user_scope_falls_back_to_home_and_profile_paths() {
     );
     assert_eq!(
         opts.service_file,
-        PathBuf::from("/home/bob/.config/systemd/user/webcodex-runner-work.service")
+        PathBuf::from("/home/bob/.config/systemd/user/zxcz-runner-work.service")
     );
 }
 
@@ -727,4 +727,51 @@ fn every_runner_service_action_accepts_scope_and_service_file() {
         uninstall.kind,
         ServiceActionKind::Uninstall { confirm: true }
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn runner_lifecycle_commands_fall_back_to_legacy_webcodex_runner_server_service() {
+    let _guard = env_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let xdg = tmp.path().join("xdg");
+    let unit_dir = xdg.join("systemd/user");
+    std::fs::create_dir_all(&unit_dir).unwrap();
+    let _env = EnvGuard::new()
+        .set("HOME", tmp.path().to_str().unwrap())
+        .set("XDG_CONFIG_HOME", xdg.to_str().unwrap());
+
+    // Without legacy unit, --profile server is rejected for all lifecycle commands.
+    for cmd in ["start", "stop", "restart", "logs", "uninstall"] {
+        let err =
+            parse_runner_service_action(cmd, &args(&["--scope", "user", "--profile", "server"]))
+                .unwrap_err();
+        assert!(err.contains("reserved"), "{cmd}: {err}");
+    }
+
+    // When legacy webcodex-runner-server.service exists, lifecycle commands manage it,
+    // while install still rejects --profile server.
+    let legacy = unit_dir.join("webcodex-runner-server.service");
+    std::fs::write(&legacy, "[Unit]\nDescription=legacy\n").unwrap();
+    for cmd in ["start", "stop", "restart", "logs", "uninstall"] {
+        let opts =
+            parse_runner_service_action(cmd, &args(&["--scope", "user", "--profile", "server"]))
+                .unwrap();
+        assert_eq!(opts.service_file, legacy, "{cmd}");
+        assert_eq!(opts.unit, "webcodex-runner-server.service", "{cmd}");
+    }
+    let install_err = parse_runner_install_service_with_identity(
+        &args(&[
+            "--scope",
+            "user",
+            "--profile",
+            "server",
+            "--bin",
+            "/opt/zxcz/zxcz-runner",
+            "--dry-run",
+        ]),
+        false,
+    )
+    .unwrap_err();
+    assert!(install_err.contains("reserved"), "{install_err}");
 }

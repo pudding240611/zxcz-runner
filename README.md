@@ -47,7 +47,7 @@ Web / macOS / iOS clients
 完整契约详见 [docs/zxcz-code-fork.md](docs/zxcz-code-fork.md)：
 
 - **专用结构化 MCP 表面**：仅保留 `zxcz-v1`（+ `direct` profile）；请求头仅认 `X-Zxcz-MCP-Surface: zxcz-v1` / `X-Zxcz-MCP-Profile` / `X-Zxcz-MCP-Project` / `X-Zxcz-MCP-Budget-Secs`（旧 `X-WebCodex-MCP-*` 请求头已移除）；`initialize` 返回 `capabilities.experimental.zxcz`。
-- **纯 `zxcz` 运行时配置**：环境变量统一使用 `ZXCZ_*`，默认目录为 `~/.zxcz-server` 与 `~/.zxcz-runner`（不再保留 `WEBCODEX_*` / `~/.webcodex-server` 兼容层）。
+- **`zxcz` 运行时配置与平滑升级兼容**：环境变量规范使用 `ZXCZ_*`，默认目录为 `~/.zxcz-server` 与 `~/.zxcz-runner`；同时为存量节点保留 `WEBCODEX_*` 环境变量与 `webcodex.db` 只读回退兼容（命中时打印迁移告警）。
 - **无损结构化输出**：`zxcz-v1` 在文本渲染外保留稀疏化前（pre-sparsification）的 `structuredContent = { success, output, error }`，彻底消除客户端文本反解析。
 - **直出工具集与兼容网关**：`tools/list` 直出 **19 个高频核心工具**（未设默认项目时含 `list_projects`），其余 34 个保留工具中的运维/诊断能力继续通过 `call_runtime_tool` 访问。
 - **正交作业生命周期与防重放围栏**：执行与作业结果统一暴露正交字段 `lifecycle`、`terminal`、`server_recovery_state`；`wc_execution_admissions` 与 `fence_execution_requests` 提供持久化 tombstone 围栏，所有执行及围栏响应（含早期参数/鉴权失败）均携带单调递增的 `current_admission_seq`。

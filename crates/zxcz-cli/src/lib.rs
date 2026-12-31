@@ -40,9 +40,9 @@ use zxcz_cli::{
     current_user_home, default_server_paths, discover_internal_binary, is_effective_root,
     logout_usage, ops_projects_usage, ops_runner_usage, ops_runners_usage,
     ops_smoke_preflight_usage, ops_status_usage, ops_usage, ops_windows_usage,
-    project_activate_usage, project_register_usage, read_env_file_value, render_token_generate,
-    run_controller_command, run_internal_binary, run_logout, run_ops_command, run_project_activate,
-    run_project_register, run_runner_install_service, run_runner_service, run_runner_status,
+    project_activate_usage, project_register_usage, render_token_generate, run_controller_command,
+    run_internal_binary, run_logout, run_ops_command, run_project_activate, run_project_register,
+    run_runner_install_service, run_runner_service, run_runner_status,
     run_runner_token_create_local, run_server_init, run_server_install_service, run_server_service,
     run_server_status, run_status, run_token_create_local, runner_config_for_scope,
     runner_init_usage, runner_install_service_usage, runner_service_file_for_scope,
@@ -272,7 +272,7 @@ where
             stderr: String::new(),
         },
         "setup" if args.get(1).map(String::as_str) == Some("single-user") => cli_parse_error(
-            "`webcodex setup single-user` was removed; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
+            "`zxcz setup single-user` was removed; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
                 .to_string(),
         ),
         "project" => parse_project_subcommand(&args[1..]),
@@ -287,7 +287,7 @@ where
                 .to_string(),
         ),
         "client" if args.get(1).map(String::as_str) == Some("enroll") => cli_parse_error(
-            "`webcodex client enroll` was removed; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
+            "`zxcz client enroll` was removed; issue credentials directly with `tokens create` / `runner-tokens create` and configure with `runner init`"
                 .to_string(),
         ),
         "login" => cli_parse_error(
@@ -299,14 +299,14 @@ where
         "ops" => parse_ops_subcommand(&args[1..]),
         "runner" => parse_runner_subcommand(&args[1..]),
         "agent-token" => cli_parse_error(
-            "`webcodex agent-token` was removed; use `webcodex runner-tokens ...`".to_string(),
+            "`zxcz agent-token` was removed; use `zxcz runner-tokens ...`".to_string(),
         ),
         "agent-tokens" => cli_parse_error(
-            "`webcodex agent-tokens` was removed; use `webcodex runner-tokens ...`".to_string(),
+            "`zxcz agent-tokens` was removed; use `zxcz runner-tokens ...`".to_string(),
         ),
         "runner-tokens" => parse_runner_token_subcommand(&args[1..]),
         "token" => cli_parse_error(
-            "`webcodex token` was removed; use `webcodex tokens ...`".to_string(),
+            "`zxcz token` was removed; use `zxcz tokens ...`".to_string(),
         ),
         "tokens" => parse_token_subcommand(&args[1..]),
         group if admin_cli::is_admin_group(group) => {
@@ -448,12 +448,12 @@ fn parse_project_subcommand(args: &[String]) -> CliAction {
         }
         Some("--help" | "-h") => CliAction::Exit {
             code: 0,
-            stdout: "Usage: webcodex project <COMMAND>\n\nCommands:\n  activate    Activate a project on the current Runner without restarting it\n  register    Add a project for a stopped/legacy Runner\n".to_string(),
+            stdout: "Usage: zxcz project <COMMAND>\n\nCommands:\n  activate    Activate a project on the current Runner without restarting it\n  register    Add a project for a stopped/legacy Runner\n".to_string(),
             stderr: String::new(),
         },
         Some(other) => cli_parse_error(format!("unknown project subcommand: {other}")),
         None => cli_parse_error(
-            "missing project subcommand; try `webcodex project --help`".to_string(),
+            "missing project subcommand; try `zxcz project --help`".to_string(),
         ),
     }
 }
@@ -463,7 +463,7 @@ fn parse_auth_subcommand(args: &[String]) -> CliAction {
         Some("status") => parse_status(&args[1..]),
         Some("--help" | "-h") => CliAction::Exit {
             code: 0,
-            stdout: "Usage: webcodex auth <COMMAND>\n\nCommands:\n  status    Show which servers this device is logged in to\n".to_string(),
+            stdout: "Usage: zxcz auth <COMMAND>\n\nCommands:\n  status    Show which servers this device is logged in to\n".to_string(),
             stderr: String::new(),
         },
         Some(other) => CliAction::Exit {
@@ -637,7 +637,7 @@ fn parse_token_generate(args: &[String]) -> Result<TokenGenerateOptions, String>
         match flag.as_str() {
             "--kind" => kind = p.value(&flag)?,
             "-h" | "--help" => {
-                return Err("Usage: webcodex tokens generate --kind api|runner".to_string())
+                return Err("Usage: zxcz tokens generate --kind api|runner".to_string())
             }
             _ => return Err(format!("unknown tokens generate flag: {}", flag)),
         }
@@ -693,7 +693,7 @@ fn parse_runner_token_create_local(
                         .map(str::to_string),
                 );
             }
-            "-h" | "--help" => return Err("Usage: webcodex runner-tokens create-local --server-url URL --username USER --credential CRED --client-id ID [--proxy http://HOST:PORT|--no-system-proxy] [--name NAME] [--scopes S1,S2]".to_string()),
+            "-h" | "--help" => return Err("Usage: zxcz runner-tokens create-local --server-url URL --username USER --credential CRED --client-id ID [--proxy http://HOST:PORT|--no-system-proxy] [--name NAME] [--scopes S1,S2]".to_string()),
             _ => return Err(format!("unknown runner-tokens create-local flag: {}", flag)),
         }
     }
@@ -736,7 +736,7 @@ fn parse_token_create_local(args: &[String]) -> Result<TokenCreateLocalOptions, 
                 );
             }
             "-h" | "--help" => {
-                return Err("Usage: webcodex tokens create-local --server-url URL --username USER --credential CRED [--proxy http://HOST:PORT|--no-system-proxy] [--name NAME] [--scopes S1,S2]".to_string())
+                return Err("Usage: zxcz tokens create-local --server-url URL --username USER --credential CRED [--proxy http://HOST:PORT|--no-system-proxy] [--name NAME] [--scopes S1,S2]".to_string())
             }
             _ => return Err(format!("unknown tokens create-local flag: {}", flag)),
         }
@@ -822,13 +822,13 @@ fn parse_runner_subcommand(args: &[String]) -> CliAction {
         let help = match command {
             "init" => runner_init_usage(),
             "install" => runner_install_service_usage(),
-            "run" => "Usage: webcodex runner run [--profile NAME|--config PATH]\n\nRun webcodex-runner directly in the foreground. Without --profile or --config, webcodex-runner resolves its own config, including ZXCZ_RUNNER_CONFIG.\n",
-            "restart" => "Usage: webcodex runner restart [--profile NAME] [--scope user|system] [--service-file PATH]\n",
-            "start" | "stop" => "Usage: webcodex runner <start|stop> [--profile NAME] [--scope user|system] [--service-file PATH]\n",
+            "run" => "Usage: zxcz runner run [--profile NAME|--config PATH]\n\nRun zxcz-runner directly in the foreground. Without --profile or --config, zxcz-runner resolves its own config, including ZXCZ_RUNNER_CONFIG.\n",
+            "restart" => "Usage: zxcz runner restart [--profile NAME] [--scope user|system] [--service-file PATH]\n",
+            "start" | "stop" => "Usage: zxcz runner <start|stop> [--profile NAME] [--scope user|system] [--service-file PATH]\n",
             "status" => runner_status_usage(),
-            "logs" => "Usage: webcodex runner logs [--profile NAME] [--scope user|system] [--service-file PATH] [--lines N] [--since VALUE] [--follow]\n",
-            "uninstall" => "Usage: webcodex runner uninstall [--profile NAME] [--scope user|system] [--service-file PATH] --confirm\n",
-            "install-service" => "`webcodex runner install-service` was removed; use `webcodex runner install`.\n",
+            "logs" => "Usage: zxcz runner logs [--profile NAME] [--scope user|system] [--service-file PATH] [--lines N] [--since VALUE] [--follow]\n",
+            "uninstall" => "Usage: zxcz runner uninstall [--profile NAME] [--scope user|system] [--service-file PATH] --confirm\n",
+            "install-service" => "`zxcz runner install-service` was removed; use `zxcz runner install`.\n",
             _ => runner_usage(),
         };
         return exit_help(help);
@@ -845,9 +845,9 @@ fn parse_runner_subcommand(args: &[String]) -> CliAction {
             parse_runner_service_action(command, &args[1..]),
             CliAction::RunnerService,
         ),
-        "install-service" => exit_error(
-            "`webcodex runner install-service` was removed; use `webcodex runner install`.\n",
-        ),
+        "install-service" => {
+            exit_error("`zxcz runner install-service` was removed; use `zxcz runner install`.\n")
+        }
         other => exit_error(&format!(
             "unknown runner subcommand: {other}\n\n{}",
             runner_usage()
@@ -1076,13 +1076,13 @@ fn parse_server_subcommand(args: &[String]) -> CliAction {
         let help = match command {
             "init" => server_init_usage(),
             "install" => server_install_service_usage(),
-            "run" => "Usage: webcodex server run [--env-file PATH] [--help|--version]\n\nRun webcodex-server directly in the foreground. --env-file passes the exact path through ZXCZ_ENV_FILE; the Server remains the authoritative env-file parser.\n",
-            "start" | "stop" | "restart" => "Usage: webcodex server <start|stop|restart>\n",
+            "run" => "Usage: zxcz server run [--env-file PATH] [--help|--version]\n\nRun zxcz-server directly in the foreground. --env-file passes the exact path through ZXCZ_ENV_FILE; the Server remains the authoritative env-file parser.\n",
+            "start" | "stop" | "restart" => "Usage: zxcz server <start|stop|restart>\n",
             "status" => server_status_usage(),
-            "logs" => "Usage: webcodex server logs [--lines N] [--since VALUE] [--follow]\n",
-            "uninstall" => "Usage: webcodex server uninstall --confirm\n",
-            "up" => "`webcodex server up` was removed; use `webcodex server init`.\n",
-            "install-service" => "`webcodex server install-service` was removed; use `webcodex server install`.\n",
+            "logs" => "Usage: zxcz server logs [--lines N] [--since VALUE] [--follow]\n",
+            "uninstall" => "Usage: zxcz server uninstall --confirm\n",
+            "up" => "`zxcz server up` was removed; use `zxcz server init`.\n",
+            "install-service" => "`zxcz server install-service` was removed; use `zxcz server install`.\n",
             _ => server_usage(),
         };
         return exit_help(help);
@@ -1099,10 +1099,10 @@ fn parse_server_subcommand(args: &[String]) -> CliAction {
             parse_server_service_action(command, &args[1..]),
             CliAction::ServerService,
         ),
-        "up" => exit_error("`webcodex server up` was removed; use `webcodex server init`.\n"),
-        "install-service" => exit_error(
-            "`webcodex server install-service` was removed; use `webcodex server install`.\n",
-        ),
+        "up" => exit_error("`zxcz server up` was removed; use `zxcz server init`.\n"),
+        "install-service" => {
+            exit_error("`zxcz server install-service` was removed; use `zxcz server install`.\n")
+        }
         other => exit_error(&format!(
             "unknown server subcommand: {other}\n\n{}",
             server_usage()
@@ -1112,7 +1112,7 @@ fn parse_server_subcommand(args: &[String]) -> CliAction {
 
 pub(crate) fn foreground_run_banner(component: &str) -> String {
     format!(
-        "Starting WebCodex {component} in the foreground.\nKeep this terminal open. Ctrl-C stops the {component}.\n\n"
+        "Starting zxcz {component} in the foreground.\nKeep this terminal open. Ctrl-C stops the {component}.\n\n"
     )
 }
 
@@ -1200,7 +1200,7 @@ fn parse_service_kind(command: &str, args: &[String]) -> Result<ServiceActionKin
         if let Some(flag) = args.first() {
             if flag == "--root" || flag == "--state-dir" || flag == "--console-assets-dir" {
                 return Err(format!(
-                    "`webcodex runner {command}` manages the installed service; use `webcodex run` for project runtime options"
+                    "`zxcz runner {command}` manages the installed service; use `zxcz run` for project runtime options"
                 ));
             }
             return Err(format!("unknown {command} option: {flag}"));
@@ -1256,12 +1256,16 @@ fn parse_server_service_action(
     command: &str,
     args: &[String],
 ) -> Result<ServiceActionOptions, String> {
-    let mut service_file = PathBuf::from(SERVER_SERVICE_FILE);
+    let (mut service_file, mut scope) =
+        zxcz_cli::service::resolve_existing_server_service_file_with_scope();
     let mut remaining = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--service-file" => service_file = PathBuf::from(next_value(&mut iter, arg)?),
+            "--service-file" => {
+                service_file = PathBuf::from(next_value(&mut iter, arg)?);
+                scope = zxcz_cli::service::infer_service_scope_for_path(&service_file);
+            }
             _ => remaining.push(arg.clone()),
         }
     }
@@ -1270,7 +1274,7 @@ fn parse_server_service_action(
     }
     let unit = service_unit_name(&service_file, SERVER_SERVICE_UNIT);
     Ok(ServiceActionOptions {
-        scope: ServiceScope::System,
+        scope,
         service_file,
         unit,
         kind: parse_service_kind(command, &remaining)?,
@@ -1304,10 +1308,11 @@ fn parse_runner_service_action(
         .as_deref()
         .map(validate_client_profile)
         .transpose()?;
-    let service_file = service_file
-        .map(Ok)
-        .unwrap_or_else(|| runner_service_file_for_scope(scope, profile.as_deref()))?;
+    let service_file = service_file.map(Ok).unwrap_or_else(|| {
+        zxcz_cli::profiles::runner_service_file_for_scope(scope, profile.as_deref())
+    })?;
     validate_service_file_scope(scope, &service_file)?;
+    zxcz_cli::profiles::validate_runner_service_file_not_server_unit(&service_file)?;
     let unit = service_file
         .file_name()
         .and_then(|name| name.to_str())
@@ -1427,10 +1432,11 @@ fn parse_runner_install_service_with_identity(
     let config = config
         .map(Ok)
         .unwrap_or_else(|| runner_config_for_scope(scope, profile.as_deref()))?;
-    let service_file = service_file
-        .map(Ok)
-        .unwrap_or_else(|| runner_service_file_for_scope(scope, profile.as_deref()))?;
+    let service_file = service_file.map(Ok).unwrap_or_else(|| {
+        zxcz_cli::profiles::runner_install_service_file_for_scope(scope, profile.as_deref())
+    })?;
     validate_service_file_scope(scope, &service_file)?;
+    zxcz_cli::profiles::validate_runner_service_file_not_server_unit(&service_file)?;
     let bin = match bin.or_else(|| discover_internal_binary("zxcz-runner")) {
         Some(path) => path,
         None => {
@@ -1620,7 +1626,7 @@ fn parse_server_install_service(args: &[String]) -> Result<ServerInstallServiceO
     let defaults = default_server_paths()?;
     let mut env_file = defaults.env_file;
     let mut bin: Option<PathBuf> = None;
-    let mut service_file = PathBuf::from("/etc/systemd/system/webcodex.service");
+    let mut service_file = PathBuf::from(SERVER_SERVICE_FILE);
     let mut user = None;
     let mut group = None;
     let mut working_directory: Option<PathBuf> = None;
@@ -1660,14 +1666,12 @@ fn parse_server_install_service(args: &[String]) -> Result<ServerInstallServiceO
     };
     let working_directory = match working_directory {
         Some(path) => path,
-        None if env_file.exists() => match read_env_file_value(&env_file, "ZXCZ_DATA")? {
-            Some(value) if !value.trim().is_empty() => PathBuf::from(value.trim()),
-            Some(_) => {
-                return Err(format!(
-                    "{} defines an empty ZXCZ_DATA; pass --working-directory explicitly",
-                    env_file.display()
-                ))
-            }
+        None if env_file.exists() => match zxcz_cli::server::read_env_file_value_with_legacy(
+            &env_file,
+            "ZXCZ_DATA",
+            "WEBCODEX_DATA",
+        )? {
+            Some(value) => PathBuf::from(value.trim()),
             None => defaults.data_dir,
         },
         None => defaults.data_dir,
@@ -1702,15 +1706,86 @@ fn parse_server_install_service(args: &[String]) -> Result<ServerInstallServiceO
     })
 }
 
+fn resolve_env_file_from_env<F>(mut env_lookup: F) -> Result<Option<PathBuf>, String>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    for key in ["ZXCZ_ENV_FILE", "WEBCODEX_ENV_FILE"] {
+        if let Some(raw) = env_lookup(key) {
+            let value = raw
+                .into_string()
+                .map_err(|_| format!("{key} is not valid UTF-8"))?;
+            if value.trim().is_empty() {
+                return Err(format!(
+                    "{key} is set but empty; unset it or provide a non-empty value"
+                ));
+            }
+            return Ok(Some(PathBuf::from(value)));
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_default_server_env_files<F>(
+    cwd: &Path,
+    mut env_lookup: F,
+) -> Result<Vec<PathBuf>, String>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    let mut candidates = vec![cwd.join("zxcz.env")];
+    if let Some(home) = env_lookup("HOME").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(home).join(".zxcz-server/zxcz.env"));
+    }
+    candidates.extend([
+        PathBuf::from("/opt/zxcz/zxcz.env"),
+        PathBuf::from("/etc/zxcz/zxcz.env"),
+    ]);
+    let existing: Vec<PathBuf> = candidates
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect();
+    if !existing.is_empty() {
+        return Ok(existing);
+    }
+    Ok(vec![default_server_paths()?.env_file])
+}
+
 fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
+    parse_server_status_with_env(args, |key| std::env::var_os(key))
+}
+
+fn parse_server_status_with_env<F>(
+    args: &[String],
+    env_lookup: F,
+) -> Result<ServerStatusOptions, String>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    parse_server_status_with_env_and_cwd(args, env_lookup, &cwd)
+}
+
+fn parse_server_status_with_env_and_cwd<F>(
+    args: &[String],
+    mut env_lookup: F,
+    cwd: &Path,
+) -> Result<ServerStatusOptions, String>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    let (service_file, scope) =
+        zxcz_cli::service::resolve_existing_server_service_file_with_scope();
     let mut opts = ServerStatusOptions {
         url: "http://127.0.0.1:8080".to_string(),
         url_explicit: false,
         server_http: ServerHttpOptions::default(),
-        env_file: Some(default_server_paths()?.env_file),
+        env_file: None,
+        env_files: Vec::new(),
         env_file_explicit: false,
         token_file: None,
-        service_file: PathBuf::from(SERVER_SERVICE_FILE),
+        service_file,
+        scope,
         json: false,
     };
     let mut iter = args.iter();
@@ -1727,10 +1802,26 @@ fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
                 opts.env_file_explicit = true;
             }
             "--token-file" => opts.token_file = Some(PathBuf::from(next_value(&mut iter, arg)?)),
-            "--service-file" => opts.service_file = PathBuf::from(next_value(&mut iter, arg)?),
+            "--service-file" => {
+                opts.service_file = PathBuf::from(next_value(&mut iter, arg)?);
+                opts.scope = zxcz_cli::service::infer_service_scope_for_path(&opts.service_file);
+            }
             "--json" => opts.json = true,
             _ => return Err(format!("unknown server status flag: {}", arg)),
         }
+    }
+    if !opts.env_file_explicit {
+        if let Some(env_file) = resolve_env_file_from_env(&mut env_lookup)? {
+            opts.env_file = Some(env_file.clone());
+            opts.env_files = vec![env_file];
+            opts.env_file_explicit = true;
+        } else {
+            let env_files = resolve_default_server_env_files(cwd, &mut env_lookup)?;
+            opts.env_file = env_files.first().cloned();
+            opts.env_files = env_files;
+        }
+    } else if let Some(env_file) = &opts.env_file {
+        opts.env_files = vec![env_file.clone()];
     }
     opts.server_http.validate()?;
     if opts.url.trim().is_empty() {
@@ -1742,7 +1833,7 @@ fn parse_server_status(args: &[String]) -> Result<ServerStatusOptions, String> {
     Ok(opts)
 }
 
-/// Small flag parser for `webcodex runner init`. Produces an
+/// Small flag parser for `zxcz runner init`. Produces an
 /// `RunnerInitOptions` consumed by the shared `runner_config::run_runner_init`.
 fn parse_cli_runner_init(args: &[String]) -> Result<RunnerInitOptions, String> {
     let mut opts = RunnerInitOptions {
@@ -1823,11 +1914,32 @@ fn parse_cli_runner_init(args: &[String]) -> Result<RunnerInitOptions, String> {
                 opts.project_registry_dir = client_profile_project_registry_dir(&profile)?;
             }
         } else if !project_registry_dir_explicit {
-            let default = Path::new(DEFAULT_INIT_PROJECT_REGISTRY_DIR);
-            let base = default.parent().ok_or_else(|| {
-                "default Runner project registry path has no parent directory".to_string()
-            })?;
-            opts.project_registry_dir = runner_config::paths::select_project_registry_dir(base)?;
+            let output_abs = if opts.output.is_absolute() {
+                opts.output.clone()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&opts.output))
+                    .map_err(|e| format!("failed to resolve {}: {e}", opts.output.display()))?
+            };
+            let base = if output_abs.starts_with("/etc") {
+                Path::new(DEFAULT_INIT_PROJECT_REGISTRY_DIR)
+                    .parent()
+                    .ok_or_else(|| {
+                        "default Runner project registry path has no parent directory".to_string()
+                    })?
+                    .to_path_buf()
+            } else {
+                output_abs
+                    .parent()
+                    .ok_or_else(|| {
+                        format!(
+                            "Runner config path {} has no parent directory",
+                            output_abs.display()
+                        )
+                    })?
+                    .to_path_buf()
+            };
+            opts.project_registry_dir = runner_config::paths::select_project_registry_dir(&base)?;
         }
     }
     runner_config::validate_runner_init_options(&opts)?;

@@ -3,7 +3,7 @@
 `present_docx(project, path)` is a model-visible, read-only presentation tool for
 one authorized project-relative `.docx`, including unchanged or untracked files.
 It does not require Git or a Workflow Session, edit the file, or create a Session.
-An MCP Apps Host mounts `ui://webcodex/docx/v2`; other clients retain the selected
+An MCP Apps Host mounts `ui://zxcz/docx/v2`; other clients retain the selected
 file metadata. A presentation result selects exact size/SHA-256, not a live path.
 The resource URI advances when HTML changes so Hosts invalidate their cached
 reader. Retired URIs never alias the current template.
@@ -23,7 +23,7 @@ The View fetches 512 KiB Host-facing segments under the generic scaled transfer
 deadline (minimum 120 seconds, 60 seconds plus 20 seconds per segment, capped at
 15 minutes), validates every identity/continuation, then verifies the complete
 SHA-256. MCP removes bytes from both structuredContent and text before returning
-them in private `_meta["webcodex/artifactChunk"]`. The App normalizes the Host
+them in private `_meta["zxcz/artifactChunk"]`. The App normalizes the Host
 wrapper aliases observed by the PDF/spreadsheet readers (`result`,
 `result.result`, `toolResult`, `tool_result`, and `_meta`/`meta`).
 Changed content fails closed. Retry retains the selected version; a fresh
@@ -68,7 +68,7 @@ real renderer; a local browser Host smoke verifies bridge transfer and controls.
 npm --prefix frontend run build:docx
 npm --prefix frontend run test:docx
 node frontend/scripts/build-docx.mjs --check
-cargo test --locked -p webcodex --lib docx
+cargo test --locked -p zxcz --lib docx
 # With scripts/ui-smoke dependencies and a local browser installed:
 node scripts/ui-smoke/docx.mjs
 ```

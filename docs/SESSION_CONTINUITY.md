@@ -2,7 +2,7 @@
 
 [English](SESSION_CONTINUITY.md) | [简体中文](SESSION_CONTINUITY.zh-CN.md)
 
-WebCodex keeps project work independently of the ChatGPT account carrying the
+zxcz-runner keeps project work independently of the ChatGPT account carrying the
 conversation. A new conversation can discover an authorized Workflow Session,
 read its saved task, decisions, progress and validation evidence, and explicitly
 continue it. Configured model API providers can review that same saved context.
@@ -10,10 +10,10 @@ continue it. Configured model API providers can review that same saved context.
 ## Save context while working
 
 Ask the active model to record important decisions and recovery-worthy progress
-in the current WebCodex Session. For example:
+in the current zxcz-runner Session. For example:
 
 > Keep the migration goal, agreed constraints, decisions and remaining work in
-> WebCodex as we work. Before switching accounts, save a concise handoff.
+> zxcz-runner as we work. Before switching accounts, save a concise handoff.
 
 The model uses `post_session_message` with `kind=decision` for agreed decisions,
 `kind=progress` for implementation state and remaining work, and `kind=todo`,
@@ -35,7 +35,7 @@ Keep the Goal explicitly associated with the exact Session. Execution
 and validation tools keep their own evidence when an authorized recorder is
 explicitly supplied; a message claiming “tests passed” remains a report.
 
-WebCodex receives tool arguments and results, not every message in the host's
+zxcz-runner receives tool arguments and results, not every message in the host's
 conversation. Unsaved discussion and private model reasoning cannot be restored.
 Do not put credentials in notes. Workflow Session identities, events and messages
 persist in SQLite without automatic count/idle expiry; reads and in-memory
@@ -44,10 +44,10 @@ and explicitly recorded notes are not a complete Host conversation transcript.
 
 ## Continue from a new conversation
 
-Connect the new conversation to the same WebCodex Server and authorized Project.
+Connect the new conversation to the same zxcz-server and authorized Project.
 Then say:
 
-> Continue the migration work in this project. Find my saved WebCodex Sessions,
+> Continue the migration work in this project. Find my saved zxcz-runner Sessions,
 > show the candidates if there is a choice, load the selected handoff, and check
 > the current files and tests before continuing.
 
@@ -77,7 +77,7 @@ The recovery sequence is:
    `work_on_project(session_id, instruction, ...)` in default `checkout` mode. The
    authorized Session supplies its bound Project; an explicit Project must still match.
    Reuse the returned `project_ref` for ordinary Project tools, requesting
-   `_wc.context=["project.instructions", "webcodex.workflow"]` when this
+   `_wc.context=["project.instructions", "zxcz.workflow"]` when this
    model context needs them. A Closed Session can be read for recovery but cannot
    be reopened; start fresh work and explicitly carry forward the selected
    context instead.
@@ -93,8 +93,8 @@ work. Goal recovery is separately authorized; explicitly select among multiple
 Goal candidates rather than guessing.
 
 Changing the ChatGPT account can preserve this workflow when both connections
-use the same canonical WebCodex authority and Project permissions. A different
-WebCodex user, shared-key authority or project grant cannot read another owner's
+use the same canonical zxcz-runner authority and Project permissions. A different
+zxcz-runner user, shared-key authority or project grant cannot read another owner's
 Session merely because it reaches the same Server. If the operator intentionally
 uses separate identities, transfer a user-reviewed summary through an authorized
 channel; this feature does not widen grants or import private host transcripts.

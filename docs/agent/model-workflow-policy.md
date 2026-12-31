@@ -2,7 +2,7 @@
 
 The model tool inventory is an integration contract, not a deployment preference.
 Some Hosts cache tool descriptors and require an explicit schema refresh. Restarting
-WebCodex or changing configuration does not update those cached descriptors.
+zxcz-runner or changing configuration does not update those cached descriptors.
 
 ## Deployment settings
 
@@ -10,23 +10,23 @@ Two optional Server environment settings are read once after the normal startup
 environment-file loader. They can be set in the existing Server environment file:
 
 ```dotenv
-WEBCODEX_GOAL_WORKFLOW=on_demand
-WEBCODEX_MCP_APP_RESUME_MODE=user_confirmed
+ZXCZ_GOAL_WORKFLOW=on_demand
+ZXCZ_MCP_APP_RESUME_MODE=user_confirmed
 ```
 
-`WEBCODEX_GOAL_WORKFLOW` accepts `on_demand` (default) or `preferred`.
+`ZXCZ_GOAL_WORKFLOW` accepts `on_demand` (default) or `preferred`.
 On-demand ordinary coding, review and multi-step work creates no Goal just because
 Goal tools are available. Explicit user-requested durable plans, handoffs and
 already-established exact Goals remain supported. Preferred recommends a durable
 Goal when substantial work benefits from one; user intent and scope still win.
 
-`WEBCODEX_MCP_APP_RESUME_MODE` accepts `unknown` (default), `user_confirmed` or
+`ZXCZ_MCP_APP_RESUME_MODE` accepts `unknown` (default), `user_confirmed` or
 `unattended`. This is an operator declaration for this deployment, not protocol
 capability detection. Unknown and user-confirmed never claim confirmation-free
 continuation. Unattended must be selected only after separate deployment-level
 verification; it neither bypasses Host confirmation nor guarantees scheduling.
 Invalid settings fail startup with allowed values, without echoing supplied data.
-These settings are independent from direct/host_code_mode orchestration timing.
+These settings are independent from `direct` orchestration timing (`host_code_mode` is deprecated/removed).
 
 No live configuration API, polling, automatic Host detection, or hot reload is
 introduced. Change settings and restart the named Server through the ordinary
@@ -43,17 +43,17 @@ this policy layer does not remove its one-time refresh requirement.
 2. Guidance refresh obtains current instructions as ordinary tool-result data.
    An active model conversation may retain old guidance even after a Server restart.
    On announced policy change, missing/stale instructions, or context recovery,
-   request `_wc.context=["webcodex.workflow"]` on an already-needed ordinary call.
+   request `_wc.context=["zxcz.workflow"]` on an already-needed ordinary call.
    Do not poll for policy changes or assume a restart changes retained model context.
 
-The existing `webcodex.workflow` entrypoint returns the current runtime policy.
+The existing `zxcz.workflow` entrypoint returns the current runtime policy.
 Its payload uses the existing workflow schema and does not change permissions.
 The canonical internal startup diagnostic continues to use the deterministic
 on-demand baseline so source validation does not depend on deployment settings;
 public model policy is delivered by the explicit context channel, not inferred
 from a Session, project instruction fingerprint or a Host tool description.
 
-Selected Goal work can then request `_wc.context=["webcodex.goal_workflow"]`.
+Selected Goal work can then request `_wc.context=["zxcz.goal_workflow"]`.
 This supplemental chapter is discovered in the workflow result, not appended to
 every cached descriptor's example key list. The already-open, bounded context-key
 string contract accepts it without a new tool, enum member or schema field.

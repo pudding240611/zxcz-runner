@@ -1,6 +1,6 @@
 # Session Model — Two Non-Interchangeable Concepts
 
-WebCodex uses the word **session** for two independent systems. They share
+zxcz-runner uses the word **session** for two independent systems. They share
 casual vocabulary only. They must not be merged, cross-wired, or inferred from
 each other.
 
@@ -23,7 +23,7 @@ source linked from §5. Standing architecture summary:
 
 | Formal name | Casual aliases (avoid in design) | Implementation home |
 |---|---|---|
-| **Workflow Session** | coding session, tool ledger session, `wc_sess_*` session | `webcodex-workflow-session` owns the domain/store; `tool_runtime::sessions` adapts runtime calls |
+| **Workflow Session** | coding session, tool ledger session, `wc_sess_*` session | `zxcz-workflow-session` owns the domain/store; `tool_runtime::sessions` adapts runtime calls |
 | **Action Audit Session** | HTTP action session, audit session, operator action trail | Internal module `action_audit_sessions` (SQLite table still named `action_sessions` for compatibility) |
 
 When writing code, docs, or reviews, prefer the formal names above. If a
@@ -49,7 +49,7 @@ live Window activity and tool dispatch. The first present supported source wins:
 |---|---|---|
 | 1 | `params._meta["openai/session"]` | Preserve the existing ChatGPT v1 hash and historical trimming; the trimmed value must contain 1–256 printable ASCII bytes without spaces. |
 | 2 | `params._meta.threadId` | Exact 1–256 printable ASCII bytes without spaces or trimming; scoped to the verified authentication identity below. |
-| 3 | `X-WebCodex-Client-Window` | Exactly one header matching ASCII `[A-Za-z0-9._:-]{1,256}`, without trimming; scoped as below. |
+| 3 | `X-Zxcz-Client-Window` (legacy fallback: `X-WebCodex-Client-Window`) | Exactly one header per name matching ASCII `[A-Za-z0-9._:-]{1,256}`, without trimming; scoped as below. When both headers are supplied, `X-Zxcz-Client-Window` takes precedence (and both are still validated). |
 | 4 | Legacy `Mcp-Session-Id` | Legacy protocol only, using the existing format validation and v1 transport hash. This is not an issued-session registry check. |
 | 5 | No supported source | No Window affinity; ordinary tools remain available under their normal authority. |
 
@@ -149,7 +149,7 @@ Model-facing `session_id` input schemas must admit `~sN` wherever the kernel acc
 
 Canonical Session identity and history are separate from in-memory residency.
 Active and Closed Sessions, events and messages persist in domain tables in the
-configured SQLite `webcodex.db`, with no automatic count or idle expiry. Closing,
+configured SQLite `zxcz.db`, with no automatic count or idle expiry. Closing,
 cache eviction and restart never recycle a canonical id or `~sN`. Imported legacy
 tombstones preserve owner-scoped `session_retention_expired` evidence; no new
 count-based tombstones are created. Storage failures remain unavailable/uncertain,
@@ -198,13 +198,13 @@ identity. Adjacent meaningful MCP calls are eligible to pair only when the hashe
 `ClientWindow` and canonical authenticated principal correlation both match.
 Project remains an event dimension and current-visibility boundary, not the
 continuity identity. A matching Window does not prove a matching model turn:
-WebCodex receives no reliable turn/generation/response id and never infers one
+zxcz-runner receives no reliable turn/generation/response id and never infers one
 from elapsed time. Missing or malformed host Window metadata therefore leaves
 loop continuity unavailable rather than falling back to Workflow Session,
 credential, Project, connection, trace, or MCP Session identity.
 
 For a later successful meaningful Project tool call with no explicit recorder,
-WebCodex may diagnose a **recorder continuity gap** when the same hashed Window,
+zxcz-runner may diagnose a **recorder continuity gap** when the same hashed Window,
 canonical principal, and exact Project have a recent explicit Session affinity.
 The candidate must still be Active, match the exact Project, and pass the current
 caller through the ordinary Session authority check. The diagnostic may suggest
@@ -317,7 +317,7 @@ fences, completion keys, message-observation tokens, and their durable revision
 keep their existing semantics. A handoff neither ACKs nor resolves a message and
 grants no authority.
 
-Stateless MCP 2026 tools also accept an explicit bounded `_wc.context` envelope sidecar request. It is independent of collaboration ACKs and handoff recovery and is removed before concrete `ToolCall` parsing. A static canonical material registry authorizes every requested material before its provider is read: `webcodex.workflow` is public; `project.instructions` requires the resolved Project plus `project:read`; `jobs.attention` requires the exact resolved Project plus canonical `runtime:read` and reuses the authorized active-Job summary (at most eight recent Jobs) without selecting a business Session; `skills.catalog` additionally requires the admitted Skill runtime protocol capability; `plugins.catalog` requires the resolved Project plus both `project:read` and `plugin:inspect`; and `memory.bootstrap` requires the admitted Memory protocol capability plus both `project:read` and `memory:read`. Scope or material-capability denial is nonfatal to the main ToolResult and returns a bounded unavailable material without provider content. Unknown material keys are nonfatal and remain open-ended at the MCP schema layer. Sidecar material is projected only after the main tool effect or observation has completed, never grants authority, never retroactively makes requested guidance a precondition of that effect, never records caller-read state, and never infers a Project or model-memory state from a Workflow Session, connection, credential, `Mcp-Session-Id`, or hidden window identity. A model that has lost Project rules or durable Memory guidance must recover `project.instructions` and/or `memory.bootstrap` on an observation call, use `read_memory` when detailed Memory content is needed, reason over that context, and only then issue a later mutation that must obey it. Legacy MCP and generic REST do not expose this sidecar request contract.
+Stateless MCP 2026 tools also accept an explicit bounded `_wc.context` envelope sidecar request. It is independent of collaboration ACKs and handoff recovery and is removed before concrete `ToolCall` parsing. A static canonical material registry authorizes every requested material before its provider is read: `zxcz.workflow` is public; `project.instructions` requires the resolved Project plus `project:read`; `jobs.attention` requires the exact resolved Project plus canonical `runtime:read` and reuses the authorized active-Job summary (at most eight recent Jobs) without selecting a business Session; `skills.catalog` additionally requires the admitted Skill runtime protocol capability; `plugins.catalog` requires the resolved Project plus both `project:read` and `plugin:inspect`; and `memory.bootstrap` requires the admitted Memory protocol capability plus both `project:read` and `memory:read`. Scope or material-capability denial is nonfatal to the main ToolResult and returns a bounded unavailable material without provider content. Unknown material keys are nonfatal and remain open-ended at the MCP schema layer. Sidecar material is projected only after the main tool effect or observation has completed, never grants authority, never retroactively makes requested guidance a precondition of that effect, never records caller-read state, and never infers a Project or model-memory state from a Workflow Session, connection, credential, `Mcp-Session-Id`, or hidden window identity. A model that has lost Project rules or durable Memory guidance must recover `project.instructions` and/or `memory.bootstrap` on an observation call, use `read_memory` when detailed Memory content is needed, reason over that context, and only then issue a later mutation that must obey it. Legacy MCP and generic REST do not expose this sidecar request contract.
 
 Project Memory is a separate durable knowledge plane from Workflow Session continuity. `search_memory`/`read_memory` require both `project:read` and `memory:read`; `set_memory`/`delete_memory` require both `project:write` and `memory:manage`, with mutations still passing the independent permission evaluator. Direct shared-key runtime credentials explicitly carry both Memory scopes, while Open Anonymous, ProjectCredential, Project Share, and legacy/default OAuth client scope sets do not gain them from project scopes. A Memory `memory_key` is logical semantic identity, `memory_id` identifies the current incarnation, the internal `definition_hash` identifies canonical model-relevant content, and model-facing `revision` is a generation-bound state ETag/CAS identity; delete and identical recreate therefore produce a different `memory_id` and `revision`. Session events never create or consolidate Memory automatically. `ack_session_message_ids` and Session `ack_ref` are limited to ACK-required collaboration messages and never acknowledge Memory. Memory reads/searches may leave bounded metadata-only consequences in Session history, but Memory bodies, summaries, search results, and `memory.bootstrap` projections are not copied into durable Session recovery. Re-registering the same runtime Project id to a different authoritative registered root resolves to a distinct internal Memory scope rather than inheriting the old root's Memory.
 
@@ -587,28 +587,27 @@ identity, a client-window key, credentials, project identity, or Server lifetime
 as evidence that the current model still retains static bootstrap content. The
 same `wc_sess_*` may be explicitly resumed by multiple independent ChatGPT
 conversations. Its primary result therefore stays compact: static Project
-instruction bodies and WebCodex workflow guidance are projected only when the
-caller explicitly requests `project.instructions` and/or `webcodex.workflow`
+instruction bodies and zxcz-runner workflow guidance are projected only when the
+caller explicitly requests `project.instructions` and/or `zxcz.workflow`
 through `_wc.context`. Omission means no static material, not an inferred
 retention state. `include_extension_catalog` remains a separate caller-explicit
 selection-metadata preference.
 
 `guidance_profile` is a request-local presentation enum. Explicit selection wins;
 when omitted on MCP, the current request's `McpHostRuntimePolicy.profile` supplies
-the default (`X-WebCodex-MCP-Profile`, otherwise deployment `WEBCODEX_MCP_HOST_PROFILE`).
+the default (`X-Zxcz-MCP-Profile`, otherwise deployment `ZXCZ_MCP_HOST_PROFILE`).
 The MCP adapter creates an immutable runtime view; it never stores this preference
 in the Session or changes shared execution ownership. Non-MCP/internal omission
-falls back to `direct`. Available explicit values are `direct`, `host_code_mode` for
-Host-supplied native orchestration in every build, or `code_mode` for WebCodex nested
-orchestration only in Experimental Code Mode builds. Host-native guidance favors canonical batches and `search_file_context`,
+falls back to `direct`. Only `direct` is currently supported; historical
+`host_code_mode` and `code_mode` values are deprecated/rejected. Host-native guidance favors canonical batches and `search_file_context`,
 allows independent cross-tool observations and dependent branching within one
 Host cell, keeps raw ToolResults in that cell, and warns against Job polling and
-stale validation after covered source changes. It does not assert that WebCodex
+stale validation after covered source changes. It does not assert that zxcz-runner
 verified Host capability or require nested Code Mode. Exact resume may choose any available profile
 without a Session transition; omission is resolved from the current transport/Host policy,
 never a remembered choice. It is not persisted in Session state or event arguments and
 changes no admission, authority, effects, validation or Job semantics. An unavailable
-profile fails parsing. `work_on_project` startup and later `webcodex.workflow` context
+profile fails parsing. `work_on_project` startup and later `zxcz.workflow` context
 refreshes use the same effective-profile resolver, preventing Direct/HostCodeMode drift.
 
 `read_current_window_activity` observes persisted ActionAudit activity for the exact
@@ -622,7 +621,7 @@ link. Runtime Console and the model tool share the sanitized event and timing
 projection. The tool scans at most 200 records and returns at most 50 events
 within a smaller serialized byte ceiling. It exposes descriptive timing and
 counts only, without arguments, outputs, paths, credentials, or principal IDs.
-`response_handed_at_ms` means WebCodex constructed the response and handed it
+`response_handed_at_ms` means zxcz-runner constructed the response and handed it
 to the HTTP framework or returned from the handler. It does not prove client
 receipt, MCP Host receipt, ChatGPT ingestion, or model continuation. A
 `next_call_gap_ms` exists only when a later canonical meaningful call was
@@ -644,7 +643,7 @@ Session selection uses the explicit selectors in `work_on_project`; a ClientWind
 or ActionAudit correlation never silently restores a current Workflow Session.
 The retired `durable_current_bindings` ledger member is not a compatibility
 projection: strict import rejects it, as covered historically by
-`legacy current_ledger_rejects_retired_top_level_binding_member` (`crates/webcodex-workflow-session/src/session_lifecycle_tests.rs`, retired in `zxcz-runner` slimming).
+`legacy current_ledger_rejects_retired_top_level_binding_member` (`crates/zxcz-workflow-session/src/session_lifecycle_tests.rs`, retired in `zxcz-runner` slimming).
 
 ### Current lifecycle contract
 
@@ -723,7 +722,7 @@ a `finish_coding_task` verdict.
   `insufficient_scope_identity`, `validation_not_requested`). Count deltas are
   signed integers (a decrease in passed tests yields a negative `passed_delta`);
   zero-test success never resolves a prior test failure.
-- **Async terminal validation evidence:** structured validation Job metadata carries the same opaque `validation_target_id` as the originating validation attempt. When an authorized validation-summary or Runtime Console Session read observes a retained terminal Job, WebCodex idempotently materializes one bounded `validation_job_terminal` event in that exact Workflow Session before projecting validation state. Idempotence does not depend on that event remaining in the 200-event Session FIFO: the SQLite Session current-state row also persists a serde-defaulted exact Job-id marker set bounded to the Runner authoritative terminal inventory limit (64), and a new materialization evicts only markers absent from the current terminal-candidate snapshot. The marker check, marker insertion, and event append commit under one Session-store mutation, so concurrent reconcilers append at most once and restart restoration keeps the same suppression identity. Terminal reconciliation also serializes authoritative candidate-snapshot acquisition through marker/event materialization within one runtime: a later snapshot cannot commit first, so an older snapshot never gains eviction authority over a marker established from newer inventory. Synthetic evidence uses the authoritative Job `finished_at`; reconciliation never advances Session activity to the wall-clock read time. This is recovery/materialization only: it never re-runs validation, never treats acceptance/handoff as terminal success, and never exposes raw Job output. A later terminal success for the same structured target can therefore resolve an older retained failure even after the acceptance event is gone; the materialized terminal evidence then follows normal Session persistence/retention across Server restart.
+- **Async terminal validation evidence:** structured validation Job metadata carries the same opaque `validation_target_id` as the originating validation attempt. When an authorized validation-summary or Runtime Console Session read observes a retained terminal Job, zxcz-runner idempotently materializes one bounded `validation_job_terminal` event in that exact Workflow Session before projecting validation state. Idempotence does not depend on that event remaining in the 200-event Session FIFO: the SQLite Session current-state row also persists a serde-defaulted exact Job-id marker set bounded to the Runner authoritative terminal inventory limit (64), and a new materialization evicts only markers absent from the current terminal-candidate snapshot. The marker check, marker insertion, and event append commit under one Session-store mutation, so concurrent reconcilers append at most once and restart restoration keeps the same suppression identity. Terminal reconciliation also serializes authoritative candidate-snapshot acquisition through marker/event materialization within one runtime: a later snapshot cannot commit first, so an older snapshot never gains eviction authority over a marker established from newer inventory. Synthetic evidence uses the authoritative Job `finished_at`; reconciliation never advances Session activity to the wall-clock read time. This is recovery/materialization only: it never re-runs validation, never treats acceptance/handoff as terminal success, and never exposes raw Job output. A later terminal success for the same structured target can therefore resolve an older retained failure even after the acceptance event is gone; the materialized terminal evidence then follows normal Session persistence/retention across Server restart.
 - **Cargo test-count postconditions:** a `cargo_test` caller may require a
   bounded minimum count with `require_tests` / `min_tests`. These are
   request-scoped evidence assertions: they are persisted with local and Runner
@@ -1068,7 +1067,7 @@ part of this contract.
 | Aspect | Contract |
 |---|---|
 | ID form | UUID string (or client-supplied id via headers/query), **not** `wc_sess_*` |
-| Request affinity | Headers `x-action-session-id` / `x-webcodex-session-id`, or query `action_session_id` |
+| Request affinity | Headers `x-action-session-id` / `x-zxcz-session-id`, or query `action_session_id` |
 | Default creation | Server may create a new UUID when no open recent session is reused |
 | Durable caller attribution | `principal_kind`, optional `principal_user_id`, OAuth-only `oauth_client_id`; legacy rows remain `NULL` and are never inferred from target project or session |
 | Stats exposure | `/api/audit/stats` aggregates credential kinds and OAuth client usage; ordinary `/api/audit/session` event views do not expose principal/user/client attribution fields |
@@ -1080,7 +1079,7 @@ part of this contract.
 | Internal module | `action_audit_sessions` (crate-private; formerly the module path `action_sessions`) |
 | HTTP handlers | `audit_http` under `/api/audit/*` |
 | Persistence | SQLite tables `action_sessions` and `action_events` |
-| Related types | `ActionSessionRecord`, `ActionEventRecord`, DB helpers in [`webcodex-store/src/audit.rs`](../../crates/zxcz-store/src/audit.rs) |
+| Related types | `ActionSessionRecord`, `ActionEventRecord`, DB helpers in [`zxcz-store/src/audit.rs`](../../crates/zxcz-store/src/audit.rs) |
 
 ### Lifecycle (sketch)
 
@@ -1179,14 +1178,14 @@ renamed without an explicit compatibility migration:
 - Table: `action_sessions`
 - Table: `action_events`
 - Index: `idx_action_sessions_status_last_event`
-- Column names and migration history in [`webcodex-store/src/schema.rs`](../../crates/zxcz-store/src/schema.rs) / [`audit.rs`](../../crates/zxcz-store/src/audit.rs)
+- Column names and migration history in [`zxcz-store/src/schema.rs`](../../crates/zxcz-store/src/schema.rs) / [`audit.rs`](../../crates/zxcz-store/src/audit.rs)
 
 ### HTTP routes
 
 - `POST /api/audit/sessions`
 - `POST /api/audit/session`
 - `POST /api/audit/stats`
-- Request affinity: `x-action-session-id`, `x-webcodex-session-id`,
+- Request affinity: `x-action-session-id`, `x-zxcz-session-id`,
   query `action_session_id`
 
 ### JSON / type shapes (illustrative)
@@ -1198,7 +1197,7 @@ renamed without an explicit compatibility migration:
   values `normal` / `read_only`. A pre-0.4 persisted v2 row containing
   `mode = "inspect"` is malformed under the current enum. The one-time legacy
   import fails atomically; it neither drops only that row nor reinterprets it as
-  `normal`. See historical `legacy_inspect_v2_row_rejects_atomic_import` (`crates/webcodex-workflow-session/src/session_lifecycle_tests.rs`, retired in `zxcz-runner` slimming).
+  `normal`. See historical `legacy_inspect_v2_row_rejects_atomic_import` (`crates/zxcz-workflow-session/src/session_lifecycle_tests.rs`, retired in `zxcz-runner` slimming).
 - Error kinds such as `unknown_session_id` and `session_retention_expired`
 
 ### MCP and Runtime API tool surface
@@ -1214,7 +1213,7 @@ renamed without an explicit compatibility migration:
 | Layer | Current clarity practice |
 |---|---|
 | Docs / design | Prefer **Workflow Session** and **Action Audit Session** |
-| Rust ownership | `webcodex-workflow-session` plus the `tool_runtime::sessions` adapter, versus `action_audit_sessions` plus `webcodex-store` audit persistence |
+| Rust ownership | `zxcz-workflow-session` plus the `tool_runtime::sessions` adapter, versus `action_audit_sessions` plus `zxcz-store` audit persistence |
 | SQLite / HTTP / JSON | Keep existing `action_sessions` / `session_id` names for compatibility |
 
 Renaming a **crate-private** module path does not change wire contracts.
@@ -1233,11 +1232,11 @@ Renaming tables, routes, or serialized field names does.
 | Continue durable Agent work | Exact Agent/Endpoint/Wake or TaskAttempt contract | Inherited Workflow Session, Runner or filesystem access |
 
 Implementation entry points were historically the
-Workflow Session crate (`crates/webcodex-workflow-session/src/lib.rs`, retired in `zxcz-runner` slimming),
-Session database (`crates/webcodex-workflow-session/src/persistence/database.rs`, retired),
+Workflow Session crate (`crates/zxcz-workflow-session/src/lib.rs`, retired in `zxcz-runner` slimming),
+Session database (`crates/zxcz-workflow-session/src/persistence/database.rs`, retired),
 [ClientWindow resolver](../../src/client_window.rs), and
 [Action Audit Session adapter](../../src/action_audit_sessions.rs).
-Historical SQLite writer tests (`crates/webcodex-workflow-session/src/store/writer/sqlite_tests.rs`, retired)
+Historical SQLite writer tests (`crates/zxcz-workflow-session/src/store/writer/sqlite_tests.rs`, retired)
 and [MCP Window tests](../../src/mcp_tests/http_transport/client_window.rs) exercised
 these storage and identity boundaries.
 

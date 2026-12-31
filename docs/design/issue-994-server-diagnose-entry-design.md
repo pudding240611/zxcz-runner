@@ -73,7 +73,7 @@ Server-side identity anchor only, matching `safe_provider_inventory`.
 
 ## CLI consumer
 
-`webcodex ops diagnose-provider --project <id> --provider <id>
+`zxcz ops diagnose-provider --project <id> --provider <id>
 [--include-live-acp]` calls the same authorized entry through the existing
 `/api/tools/call` bridge with the operator credential. It renders presence
 lines (`present` / `ABSENT`), the live option identities when requested, and

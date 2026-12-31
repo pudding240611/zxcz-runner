@@ -6,12 +6,12 @@ The Linux **Runtime** package contains the CLI, Server and Runner. **Full** adds
 
 ## Join an existing main node
 
-Install the official Runtime package for the machine's Linux architecture and package manager. Run the CLI as the original project-owning user, including over SSH; do not prefix setup with `sudo`. The system-service option requests its separate OS authorization while preserving that user. The central node owner supplies a direct Server URL reachable from this machine and creates a short-lived invitation with Desktop's **Add device** or `webcodex environment invite`. Keep the central Server's bootstrap credentials and Tunnel/API keys on their intended machine.
+Install the official Runtime package for the machine's Linux architecture and package manager. Run the CLI as the original project-owning user, including over SSH; do not prefix setup with `sudo`. The system-service option requests its separate OS authorization while preserving that user. The central node owner supplies a direct Server URL reachable from this machine and creates a short-lived invitation with Desktop's **Add device** or `zxcz environment invite`. Keep the central Server's bootstrap credentials and Tunnel/API keys on their intended machine.
 
 In a terminal, join with a projectless Runner:
 
 ```text
-webcodex environment configure --join https://server.example --runner --no-project --scope user
+zxcz environment configure --join https://server.example --runner --no-project --scope user
 ```
 
 Enter the one-time code at the hidden prompt. Do not put it in command-line arguments, shell history, logs or a command substitution. For a protected non-interactive input stream, add `--code-stdin`; the CLI consumes the code once through stdin. A protected secret source can supply that stream without including the value in argv. `--no-project` does not disable the Runner when `--runner` is present. Without `--runner`, `--no-project` selects the existing viewer role instead.
@@ -23,23 +23,23 @@ User services follow the existing platform manager contract. Linux logout surviv
 To register a folder during Join, replace `--no-project` with `--project /home/alice/src/repo`. To add one later:
 
 ```text
-webcodex environment add-project /home/alice/src/repo
-webcodex environment status --json
-webcodex environment doctor --json
+zxcz environment add-project /home/alice/src/repo
+zxcz environment status --json
+zxcz environment doctor --json
 ```
 
-The same Runner identity is reused. Join does not create, install or start the central Server; the presence of `webcodex-server` in Runtime is not permission to do so. The direct URL is a separate path from ChatGPT's Tunnel/MCP connection: use the main node's Server address, not an OpenAI or loopback address. The CLI does not change listener, firewall or DNS settings. The central owner manages ChatGPT's connection.
+The same Runner identity is reused. Join does not create, install or start the central Server; the presence of `zxcz-server` in Runtime is not permission to do so. The direct URL is a separate path from ChatGPT's Tunnel/MCP connection: use the main node's Server address, not an OpenAI or loopback address. The CLI does not change listener, firewall or DNS settings. The central owner manages ChatGPT's connection.
 
-For interrupted setup, use `webcodex environment resume` as the same user. Supply `--code-stdin` when a code is required. Use `--new-pairing-code` only for the explicit replacement-code recovery path; do not reconfigure another environment, change the saved Server address, or assume a consumed one-time code can be replayed. There is no new Runtime-specific credential or identity store.
+For interrupted setup, use `zxcz environment resume` as the same user. Supply `--code-stdin` when a code is required. Use `--new-pairing-code` only for the explicit replacement-code recovery path; do not reconfigure another environment, change the saved Server address, or assume a consumed one-time code can be replayed. There is no new Runtime-specific credential or identity store.
 
 ## Inspect and update the installed package
 
 Use the CLI installed by the package, as the same original user who configured its Environment:
 
 ```text
-webcodex environment update status --json
-webcodex environment update check --json
-webcodex environment update download --version VERSION --json
+zxcz environment update status --json
+zxcz environment update check --json
+zxcz environment update download --version VERSION --json
 ```
 
 Replace `VERSION` with a published stable version. `status` reads local state; `check` queries release metadata; `download` verifies published hashes/provenance and saves an installer candidate. These commands do not replace programs or restart services, and do not require an interactive terminal. A downloaded candidate is not an installed update.
@@ -51,7 +51,7 @@ Managed updates preserve the installed flavor, architecture and package format. 
 On Linux, an eligible installed package can be applied from a real terminal, for example SSH with an allocated TTY:
 
 ```text
-webcodex environment update apply --version VERSION --yes
+zxcz environment update apply --version VERSION --yes
 ```
 
 The original user stays unprivileged; the existing trusted installer helper obtains system sudo authorization. `--yes` confirms this exact application but does not remove the TTY or OS authorization requirement. Non-interactive `apply`, `resume` and `rollback` fail before opening update stores or preparing services. macOS and Windows application is not supported by this headless entry point. Runtime currently targets Linux; use the established native or manual path on other platforms.
@@ -59,9 +59,9 @@ The original user stays unprivileged; the existing trusted installer helper obta
 Running work, unavailable task observations, missing package tools, an unsupported installation, an unverified candidate or an unfinished operation can block application. A helper acknowledgement is not installation success. Inspect the authoritative result:
 
 ```text
-webcodex environment update status --json
-webcodex environment update resume --operation-id OPERATION_ID --yes
-webcodex environment update rollback --operation-id OPERATION_ID --yes
+zxcz environment update status --json
+zxcz environment update resume --operation-id OPERATION_ID --yes
+zxcz environment update rollback --operation-id OPERATION_ID --yes
 ```
 
 Use the exact saved UUID reported in `view.upgrade.operation_id` for recovery, from a Linux TTY and the original user's environment. These commands delegate to existing Environment finish/rollback guards; they do not launch a second installer or infer that uncertain replacement is safe to retry. Keep journals and private backups when recovery is required. An update affects only this machine's installed package and owned environment; it does not upgrade a remote central Server or other Runners through the connection. Native installation and recovery acceptance still need the platform-specific checks linked above.
@@ -70,6 +70,6 @@ Use the exact saved UUID reported in `view.upgrade.operation_id` for recovery, f
 
 After upgrading, continue in your usual client with the original Session ID or Ref. This works for existing authorized OAuth clients and for upgrades both directly from v0.5.0 and via v0.5.1. No additional steps are required.
 
-v0.5.0 omitted the Project registration identity. On the owner's first live request for an active Session, WebCodex checks current Project access, saves the online registration for the original Project ID in SQLite, and continues the same request. History, messages, Todos, validation and Session settings are preserved. Existing bindings must still match and closed Sessions stay closed. Previous Jobs, Shells and pending requests retain their own recovery rules.
+v0.5.0 omitted the Project registration identity. On the owner's first live request for an active Session, zxcz-runner checks current Project access, saves the online registration for the original Project ID in SQLite, and continues the same request. History, messages, Todos, validation and Session settings are preserved. Existing bindings must still match and closed Sessions stay closed. Previous Jobs, Shells and pending requests retain their own recovery rules.
 
 The original owner can also read `read_session_summary` and `list_session_messages` without a recorder, or close the Session. Use `list_sessions` with the exact Project ID to find a missing ID. After a Server restart the Runner must register to establish its access partition. A disconnected Runner with a retained authorized partition can stay offline for historical reads and close.

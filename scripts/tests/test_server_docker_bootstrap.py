@@ -19,7 +19,8 @@ DOCKERFILE = ROOT / "Dockerfile"
 DIGEST = "sha256:" + "a" * 64
 PINNED_IMAGE = f"{assets.SERVER_IMAGE}@{DIGEST}"
 PUBLIC_URL = "https://webcodex.example.com"
-RECEIPT = ".webcodex-bootstrap.receipt"
+RECEIPT = ".zxcz-bootstrap.receipt"
+LEGACY_RECEIPT = ".webcodex-bootstrap.receipt"
 TOKEN = "b" * 64
 SECOND_TOKEN = "c" * 64
 
@@ -155,9 +156,9 @@ class BootstrapTests(unittest.TestCase):
             "#!/bin/sh\n"
             'case "${FAKE_SYNC_FAIL_FOR:-}" in\n'
             '  env) case "$*" in *".env."*) exit 31 ;; esac ;;\n'
-            '  receipt) case "$*" in *".webcodex-bootstrap.receipt."*) exit 32 ;; esac ;;\n'
+            '  receipt) case "$*" in *".zxcz-bootstrap.receipt."*) exit 32 ;; esac ;;\n'
             '  receipt_after_env)\n'
-            '    case "$*" in *".webcodex-bootstrap.receipt."*) [ -f .env ] && exit 33 ;; esac ;;\n'
+            '    case "$*" in *".zxcz-bootstrap.receipt."*) [ -f .env ] && exit 33 ;; esac ;;\n'
             'esac\n'
             "exit 0\n",
             encoding="utf-8",
@@ -413,7 +414,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((root / RECEIPT).exists())
         self.assertFalse((root / ".env").exists())
-        self.assertEqual(list(root.glob(".webcodex-bootstrap.receipt.*.tmp")), [])
+        self.assertEqual(list(root.glob(".zxcz-bootstrap.receipt.*.tmp")), [])
 
     def test_receipt_failure_after_env_commit_reconciles_without_regenerating_token(self) -> None:
         root, env, script = self._generated_workspace()
@@ -550,6 +551,49 @@ class BootstrapTests(unittest.TestCase):
         rollback = self._run(root, env, script, "rollback")
         self.assertNotEqual(rollback.returncode, 0)
         self.assertEqual((root / ".env").read_text(encoding="utf-8"), "ZXCZ_TOKEN=keep-me\n")
+
+    def test_legacy_receipt_supports_status_and_rollback(self) -> None:
+        root, env, script = self._generated_workspace()
+        install = self._run(root, env, script)
+        self.assertEqual(install.returncode, 0, (install.stdout, install.stderr))
+        (root / RECEIPT).rename(root / LEGACY_RECEIPT)
+
+        status = self._run(root, env, script, "status")
+        self.assertEqual(status.returncode, 0, (status.stdout, status.stderr))
+        self.assertIn("phase:       ServerHealthy", status.stdout)
+
+        rollback = self._run(root, env, script, "rollback")
+        self.assertEqual(rollback.returncode, 0, (rollback.stdout, rollback.stderr))
+        self.assertTrue((root / LEGACY_RECEIPT).exists())
+        self.assertIn("phase=SecretCommitted", (root / LEGACY_RECEIPT).read_text(encoding="utf-8"))
+
+    def test_cross_version_recovery_with_different_image_digest_uses_existing_compose(self) -> None:
+        root, env, old_script = self._generated_workspace()
+        install = self._run(root, env, old_script)
+        self.assertEqual(install.returncode, 0, (install.stdout, install.stderr))
+        (root / RECEIPT).rename(root / LEGACY_RECEIPT)
+
+        new_digest = "sha256:" + "d" * 64
+        new_out = root / "new-release"
+        assets.prepare_assets(
+            compose_path=COMPOSE,
+            bootstrap_path=BOOTSTRAP,
+            output_dir=new_out,
+            digest=new_digest,
+        )
+        new_script = new_out / assets.BOOTSTRAP_ASSET
+
+        status = self._run(root, env, new_script, "status")
+        self.assertEqual(status.returncode, 0, (status.stdout, status.stderr))
+        self.assertIn("phase:       ServerHealthy", status.stdout)
+
+        rollback = self._run(root, env, new_script, "rollback")
+        self.assertEqual(rollback.returncode, 0, (rollback.stdout, rollback.stderr))
+        self.assertIn("phase=SecretCommitted", (root / LEGACY_RECEIPT).read_text(encoding="utf-8"))
+
+        resumed = self._run(root, env, new_script, "resume")
+        self.assertEqual(resumed.returncode, 0, (resumed.stdout, resumed.stderr))
+        self.assertIn("phase=ServerHealthy", (root / LEGACY_RECEIPT).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

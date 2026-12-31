@@ -13,10 +13,10 @@ request bounds and action-admission rules below apply to both transports.
 ## Windows owned Browser selection and state recovery
 
 Browser discovery on Windows preserves the established installed-browser order
-unless an operator explicitly sets WEBCODEX_BROWSER_EXECUTABLE to an **absolute
+unless an operator explicitly sets ZXCZ_BROWSER_EXECUTABLE to an **absolute
 path to one Chromium-family executable** before starting the Runner. Invalid
 overrides fail closed. The unrelated PLAYWRIGHT_BROWSERS_PATH environment
-variable no longer changes WebCodex browser selection. Keep the chosen executable
+variable no longer changes zxcz-runner browser selection. Keep the chosen executable
 and version pinned when reopening a persistent managed profile; Chromium
 profile formats may be incompatible across browser versions. Never pass an
 existing personal Chrome user-data directory to an owned Browser.
@@ -33,7 +33,7 @@ The old private_dir implementation could create the Browser root (or profile
 directory/owner.lock) with BUILTIN\Administrators ownership and then fail its
 ownership check. Upgrading the program does **not** make that existing directory
 a newly created, trusted object. The error browser_state_owner_recovery_required
-identifies this condition and the exact rejected path. WebCodex must not silently re-own, recursively
+identifies this condition and the exact rejected path. zxcz-runner must not silently re-own, recursively
 rewrite permissions, or delete existing profiles.
 
 Safe manual recovery preserving the old data:
@@ -41,7 +41,7 @@ Safe manual recovery preserving the old data:
 1. Stop owned Browser sessions and the Runner. Verify no browser process still
    uses the affected managed profile. Do not delete owner.lock or Chromium
    singleton files to bypass an active owner.
-2. Inspect the exact path under %LOCALAPPDATA%\webcodex\browser with Windows
+2. Inspect the exact path under %LOCALAPPDATA%\zxcz\browser with Windows
    PowerShell Get-Item -LiteralPath and Get-Acl -LiteralPath. Verify it is the
    expected Browser state directory, not a junction or symbolic link, and its
    owner is the unexpected BUILTIN\Administrators principal. Inspect any
@@ -55,7 +55,7 @@ Safe manual recovery preserving the old data:
    exact inactive file under a distinct sibling name. Never rename an active
    lock or an unrelated healthy profile. Original contents stay intact, but
    any renamed profile's authenticated session will **not** automatically
-   appear in the newly created state. Restart WebCodex and confirm a new
+   appear in the newly created state. Restart zxcz-runner and confirm a new
    private-owner object is created only where needed.
 4. If existing authenticated sessions must be restored in-place, do not use
    the rename route as a migration. Obtain an explicitly authorized,
@@ -77,7 +77,7 @@ observe_browser / control_browser
         -> canonical specialized governance
         -> exact Runner capability + operation
         -> Runner-owned BrowserSupervisor
-        -> webcodex-browser CDP runtime
+        -> zxcz-browser CDP runtime
         -> Chromium-family browser
 ```
 
@@ -102,7 +102,7 @@ failure attribution without inflating the model tool inventory.
 
 ### Ownership and request path
 
-Raw CDP target IDs do not identify an authorized WebCodex target. An observed
+Raw CDP target IDs do not identify an authorized zxcz-runner target. An observed
 element handle loses authority when its document or snapshot generation changes.
 The public tools therefore use opaque identities with explicit action admission. This lets owned Chromium
 and a user-shared Chrome tab reuse the same effects without treating extension
@@ -113,8 +113,8 @@ consent or a process ID as general Browser authority.
 | Tool contracts | Closed action enums in [input_types.rs](../../crates/zxcz-tool-contracts/src/tool_call/input_types.rs), with scopes/effect metadata in `crates/zxcz-tool-contracts/src/tool_definition/browser.rs` (removed in Phase 3) |
 | Server | `src/tool_runtime/browser_tools.rs` (removed in Phase 3) resolves the exact action's authority, Runner capabilities and authorized upload Projects before dispatch |
 | Runner adapter | `crates/zxcz-runner/src/zxcz_runner/browser.rs` (removed in Phase 3) validates wire payloads and upload paths; translates to native Browser operations |
-| Supervisor | `crates/webcodex-browser/src/supervisor.rs` (removed in Phase 3) owns Browser/page/element registries, operation serialization, snapshot generations, handoff and cleanup |
-| Backend | `crates/webcodex-browser/src/cdp.rs`, `crates/webcodex-browser/src/profiles.rs`, and `crates/webcodex-browser/src/bridge.rs` (removed in Phase 3) separate protocol transport, managed profile leases and external consent |
+| Supervisor | `crates/zxcz-browser/src/supervisor.rs` (removed in Phase 3) owns Browser/page/element registries, operation serialization, snapshot generations, handoff and cleanup |
+| Backend | `crates/zxcz-browser/src/cdp.rs`, `crates/zxcz-browser/src/profiles.rs`, and `crates/zxcz-browser/src/bridge.rs` (removed in Phase 3) separate protocol transport, managed profile leases and external consent |
 
 For a field action, the Server admits the closed action and dispatches it to the
 exact Runner. Under the Supervisor operation lock, `ElementIdentity` must still
@@ -292,7 +292,7 @@ only path depth or date presence/byte length, never the choice/date contents.
 Local validation combines deterministic fixtures with owned Chromium tests:
 
 ```bash
-cargo test --locked -p webcodex-browser --lib widget -- --include-ignored --test-threads=1 --nocapture
+cargo test --locked -p zxcz-browser --lib widget -- --include-ignored --test-threads=1 --nocapture
 ```
 
 The real-browser matrix covers custom choices, 2/3/4-level cascaders, native
@@ -345,13 +345,13 @@ native executable path remains Runner-private.
 `BrowserSupervisor` is Runner-owned process state rather than a global singleton.
 It bounds browsers, pages, request time, semantic snapshot nodes/bytes, image
 bytes, input text, idle time, and absolute runtime lifetime. Default launch uses a
-WebCodex-owned temporary profile; managed launch uses a private persistent named
+zxcz-runner-owned temporary profile; managed launch uses a private persistent named
 profile. Existing user Chrome tabs require explicit extension consent and native
 attachment, never profile adoption. Owned CDP endpoints are loopback-only; bridge
 endpoints are authenticated and lease-scoped. Ports, target/session IDs, websocket
 URLs, profile paths, PIDs and native node identities remain Runner-private.
 
-The owned Chromium process tree is spawned through `webcodex-process::ManagedChild`.
+The owned Chromium process tree is spawned through `zxcz-process::ManagedChild`.
 Manual close, idle/lifetime reaping, and Runner shutdown use bounded process-tree
 termination/reaping only for owned instances; external attachments only detach.
 Each Supervisor owns one low-frequency cleanup worker shared by its clones. It
@@ -473,16 +473,16 @@ filesystem or shell authority.
 ## Effect certainty and recovery
 
 Every Browser effect preserves the same three-state certainty model used by other
-WebCodex effectful runtimes:
+zxcz-runner effectful runtimes:
 
-- `not_started`: WebCodex proved the effect did not cross its effect boundary;
+- `not_started`: zxcz-runner proved the effect did not cross its effect boundary;
 - `completed`: the exact requested effect has a known terminal result;
 - `outcome_unknown`: the effect may have been dispatched or partially completed,
   but a trustworthy terminal result is unavailable.
 
 Transport loss, timeout, Runner interruption, or a later failed stage after an
 earlier Browser effect was submitted must not be converted into a retry-safe
-failure. WebCodex never automatically repeats navigation, click, text input, key
+failure. zxcz-runner never automatically repeats navigation, click, text input, key
 input, page creation, close, or launch. `outcome_unknown` returns an observation
 first recovery call, normally `observe_browser(action=pages)` or
 `observe_browser(action=snapshot)`, so the caller reconciles current state before
@@ -521,10 +521,10 @@ Browser scheduling, Browser MCP Apps or Agent-specific Browser ownership.
 The built-in custom-widget engine uses bounded internal JavaScript; that is not
 a caller-authored evaluate API.
 
-Deterministic backend fixtures cover batch progress and fail-stop behavior (`crates/webcodex-browser/src/supervisor/tests/batch.rs`),
-semantic query bounds (`crates/webcodex-browser/src/supervisor/tests/query.rs`),
-frame fences (`crates/webcodex-browser/src/supervisor/tests/frames.rs`), and
-handoff recovery (`crates/webcodex-browser/src/supervisor/tests/user_handoff.rs`) (removed in Phase 3).
+Deterministic backend fixtures cover batch progress and fail-stop behavior (`crates/zxcz-browser/src/supervisor/tests/batch.rs`),
+semantic query bounds (`crates/zxcz-browser/src/supervisor/tests/query.rs`),
+frame fences (`crates/zxcz-browser/src/supervisor/tests/frames.rs`), and
+handoff recovery (`crates/zxcz-browser/src/supervisor/tests/user_handoff.rs`) (removed in Phase 3).
 Registry tests (`crates/zxcz-runner-registry/src/tests/browser.rs`, removed in Phase 3) cover
 capability and Runner admission. Ordinary fixtures need no installed browser;
 ignored Chromium fixtures exercise the native backend on an explicitly selected host.

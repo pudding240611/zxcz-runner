@@ -11,6 +11,55 @@ fn check_config_is_a_separate_non_runtime_action() {
     assert!(super::parse_runner_args(["--check-config", "--stop-on-stdin-eof"]).is_err());
 }
 
+#[test]
+fn runner_config_env_prefers_zxcz_with_legacy_fallback() {
+    IsolatedEnv::new()
+        .remove("ZXCZ_RUNNER_CONFIG")
+        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .run("legacy_only", || {
+            assert_eq!(
+                super::parse_runner_args(["--check-config"]).unwrap(),
+                super::RunnerCliAction::CheckConfig {
+                    config_path: std::path::PathBuf::from("/tmp/legacy-runner.toml"),
+                }
+            );
+        });
+
+    IsolatedEnv::new()
+        .set("ZXCZ_RUNNER_CONFIG", "/tmp/zxcz-runner.toml")
+        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .run("zxcz_wins", || {
+            assert_eq!(
+                super::parse_runner_args(["--check-config"]).unwrap(),
+                super::RunnerCliAction::CheckConfig {
+                    config_path: std::path::PathBuf::from("/tmp/zxcz-runner.toml"),
+                }
+            );
+        });
+
+    IsolatedEnv::new()
+        .set("ZXCZ_RUNNER_CONFIG", "   ")
+        .set("WEBCODEX_RUNNER_CONFIG", "/tmp/legacy-runner.toml")
+        .run("blank_zxcz_rejected", || {
+            assert!(super::parse_runner_args(["--check-config"])
+                .unwrap_err()
+                .contains("ZXCZ_RUNNER_CONFIG"));
+        });
+
+    IsolatedEnv::new()
+        .set("ZXCZ_RUNNER_CONFIG", "")
+        .set("WEBCODEX_RUNNER_CONFIG", "   ")
+        .run("explicit_config_ignores_blank_env", || {
+            assert_eq!(
+                super::parse_runner_args(["--check-config", "--config", "/tmp/explicit.toml"])
+                    .unwrap(),
+                super::RunnerCliAction::CheckConfig {
+                    config_path: std::path::PathBuf::from("/tmp/explicit.toml"),
+                }
+            );
+        });
+}
+
 use super::{parse_runner_args, RunnerCliAction};
 use reqwest::blocking::Client;
 #[cfg(test)]

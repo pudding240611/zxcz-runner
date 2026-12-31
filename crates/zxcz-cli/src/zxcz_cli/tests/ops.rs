@@ -119,7 +119,7 @@ fn ops_help_entrypoints_print_usage() {
         (
             &["ops", "--help"],
             &[
-                "Usage: webcodex ops <COMMAND>",
+                "Usage: zxcz ops <COMMAND>",
                 "status",
                 "runners",
                 "projects",
@@ -132,7 +132,7 @@ fn ops_help_entrypoints_print_usage() {
         (
             &["ops", "status", "--help"],
             &[
-                "Usage: webcodex ops status",
+                "Usage: zxcz ops status",
                 "--server-url URL",
                 "--env-file PATH",
                 "--token-file PATH",
@@ -144,7 +144,7 @@ fn ops_help_entrypoints_print_usage() {
         (
             &["ops", "runners", "--help"],
             &[
-                "Usage: webcodex ops runners",
+                "Usage: zxcz ops runners",
                 "--server-url URL",
                 "--env-file PATH",
                 "--token-file PATH",
@@ -156,7 +156,7 @@ fn ops_help_entrypoints_print_usage() {
         (
             &["ops", "runner", "--help"],
             &[
-                "Usage: webcodex ops runner",
+                "Usage: zxcz ops runner",
                 "--client-id CLIENT_ID",
                 "--request-timeout-ms MS",
                 "--server-url URL",
@@ -168,7 +168,7 @@ fn ops_help_entrypoints_print_usage() {
         (
             &["ops", "projects", "--help"],
             &[
-                "Usage: webcodex ops projects",
+                "Usage: zxcz ops projects",
                 "--server-url URL",
                 "--env-file PATH",
                 "--token-file PATH",
@@ -180,7 +180,7 @@ fn ops_help_entrypoints_print_usage() {
         (
             &["ops", "windows", "--help"],
             &[
-                "Usage: webcodex ops windows",
+                "Usage: zxcz ops windows",
                 "--project PROJECT_ID",
                 "--limit COUNT",
                 "--server-url URL",
@@ -192,7 +192,7 @@ fn ops_help_entrypoints_print_usage() {
         (
             &["ops", "smoke-preflight", "--help"],
             &[
-                "Usage: webcodex ops smoke-preflight",
+                "Usage: zxcz ops smoke-preflight",
                 "--project PROJECT_ID",
                 "--server-url URL",
                 "--env-file PATH",

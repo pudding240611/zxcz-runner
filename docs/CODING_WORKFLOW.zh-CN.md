@@ -2,10 +2,10 @@
 
 [English](CODING_WORKFLOW.md) | [简体中文](CODING_WORKFLOW.zh-CN.md)
 
-本文面向通过已连接的 WebCodex runtime 完成的 coding/review 工作；文中的工具名称和
-Workflow Session 属于该 runtime。使用其他 Host 的工具在本地开发 WebCodex 仓库时，
+本文面向通过已连接的 zxcz-runner runtime 完成的 coding/review 工作；文中的工具名称和
+Workflow Session 属于该 runtime。使用其他 Host 的工具在本地开发 zxcz-runner 仓库时，
 请遵循 [CONTRIBUTING.md](../CONTRIBUTING.md) 和 [AGENTS.md](../AGENTS.md)，
-无需为了贡献代码而先安装 WebCodex。
+无需为了贡献代码而先安装 zxcz-runner。
 
 ## 计划后继续执行
 
@@ -24,7 +24,7 @@ Project selector 被拒绝属于输入校验，不证明 Runner 离线，也不�
 
 ## 普通循环
 
-日常 WebCodex coding loop 应该保持很小：
+日常 zxcz-runner coding loop 应该保持很小：
 
 ```text
 work_on_project
@@ -40,7 +40,7 @@ work_on_project
 它会复用同一次 startup Git observation，提供有界的 branch/HEAD、upstream tracking、ahead/behind，以及可用时的 dirty-path 列表；这些字段就是初始 workspace observation，不应立刻再机械执行 `git status`/branch probe。只有相关 mutation 之后或确实需要额外精确 Git 事实时再刷新。Git、runtime、instruction、semantic-navigation 与 extension 等互不依赖且 authority 不变的 startup observation 会尽量并发调度。
 
 对于 substantial coding，在 Workflow Session 进入真实工作状态后（例如第一次有意义的源码 mutation，或开始长时间 validation），对该 exact Session 调用一次 `present_work_result(project, session_id)`。挂载后的 MCP App 会自行进行有界的 Workspace / Validation / Review live read，因此不要重复创建卡片，也不要为了给卡片喂状态而额外消耗 model turn。tiny/read-only 工作不需要 progress card。`finish_coding_task` 在 non-blocking closeout 时 seal eligible final changes，已经挂载的同一张卡会在后续 App refresh 中发现这份 immutable snapshot；如果此前没有挂卡而 closeout 明确返回 presentation suggestion，再在收尾时调用一次即可。
-它的 primary output 默认保持紧凑，不重复静态 instruction/workflow 正文；当前模型上下文缺少这些材料时，分别显式请求 `context_request=["project.instructions"]` 和/或 `context_request=["webcodex.workflow"]`。Workflow Session identity 不证明当前模型仍保留这些上下文。
+它的 primary output 默认保持紧凑，不重复静态 instruction/workflow 正文；当前模型上下文缺少这些材料时，分别显式请求 `context_request=["project.instructions"]` 和/或 `context_request=["zxcz.workflow"]`。Workflow Session identity 不证明当前模型仍保留这些上下文。
 Bootstrap 或 discovery 返回 `project_ref` 后，普通 Project-scoped tool call 的 `project` 应优先复用这个短 selector。Canonical `agent:<client_id>:<project_id>` 仍保留用于 diagnostic 与显式 addressing，但模型无需机械重复。`project_ref` 由 Server 持久维护、按 principal 隔离，不携带 authority；每次调用都会根据其钉住的 canonical Project/root identity 重新授权。
 
 当已经有 registered Project、又需要隔离工作区时，直接使用 `work_on_project(project=<canonical id 或 project_ref>, mode="worktree", ...)`。不要重新推导 `client_id`、source absolute path，也不要猜 managed destination。Server 会在本次调用重新授权 source Project，Runner 负责派生并拥有 managed placement、持久化 source/base provenance，并返回新的 canonical Project 与短 ref。source Project → managed Project 是 fresh-Session transition，因此不要携带 source Project 的 Session；后续使用返回的 managed `project_ref` 与 Session 继续。兼容入口 `client_id + path + mode="worktree"` 仍受普通 path authority 约束；当已有 Project identity 时，它不是推荐流程。Managed storage 的实际目录布局属于实现细节，模型不应记忆或猜测。
@@ -67,11 +67,11 @@ Skill 读取返回 `has_more=true` 时，直接使用完整的 `suggested_call` 
 
 **Projects & Resources** Workbench 在现有 Project 与 Session 资源浏览器中增加 Files、Work 和 Goals 视图。文件预览和引用为只读；点击 **Add selected references** 后，如果 Host 声明了受支持的 modality，Workbench 会更新 Host model context。它不会编辑 Project 文件。Goal 属于当前 communication account，可跨 Project 使用。
 
-Workbench 实例名称默认是 `WebCodex`。在 Server 设置 `WEBCODEX_INSTANCE_NAME` 可更改所有用户看到的实例名称。每个已认证账户也可在 Workbench 设置中保存自己的显示名称覆盖值；清除后会恢复为配置的实例名称。升级后若看不到 Workbench 命令，请刷新 Host 的 tool list 或重新连接 Server，让 Host 发现当前 App 工具。原生 Host 渲染还有独立的 capability 要求；本地 fixture 测试不能证明真实 Host 已验证。
+Workbench 实例名称默认是 `zxcz-runner`。在 Server 设置 `ZXCZ_INSTANCE_NAME` 可更改所有用户看到的实例名称。每个已认证账户也可在 Workbench 设置中保存自己的显示名称覆盖值；清除后会恢复为配置的实例名称。升级后若看不到 Workbench 命令，请刷新 Host 的 tool list 或重新连接 Server，让 Host 发现当前 App 工具。原生 Host 渲染还有独立的 capability 要求；本地 fixture 测试不能证明真实 Host 已验证。
 
 提交工作时必须明确选择 Project、属于当前用户的 Agent，以及一个当前确实可用的精确 route：当前 chat 中已验证的 continuation，或所选 Project 的 Runner 提供的 provider。Workbench 会创建 canonical AgentTask 和 Attempt，并通过这个已有 route 分发，不接受自由格式命令，也不会创建新的 execution backend。若提交结果不确定，使用同一草稿、同一个 key 和完全相同的字段重试；若要发起不同提交，应先检查返回的 Task 或 reconcile 现有 Task。可以选择把 Task 关联到当前用户拥有的 Goal。
 
-Session todo 只有在明确选择 Project 和一个有权限访问的 Workflow Session 后才会显示。Workbench 不会根据最近活动推断 Session。历史 32-hex Goal ID 来自 stable 发布前的开发版本；受支持的 stable 版本使用 compact `wc_goal_` ID。不要手工改写数据库 ID。如果旧开发数据库导致 Goal ID 无效或出现存储错误，请保留数据库备份，并向维护者提供 WebCodex 版本和已清理敏感信息的错误，以获取对应版本的迁移指导；不要首先删除或重置数据库。
+Session todo 只有在明确选择 Project 和一个有权限访问的 Workflow Session 后才会显示。Workbench 不会根据最近活动推断 Session。历史 32-hex Goal ID 来自 stable 发布前的开发版本；受支持的 stable 版本使用 compact `wc_goal_` ID。不要手工改写数据库 ID。如果旧开发数据库导致 Goal ID 无效或出现存储错误，请保留数据库备份，并向维护者提供 zxcz-runner 版本和已清理敏感信息的错误，以获取对应版本的迁移指导；不要首先删除或重置数据库。
 
 ### 切回明确的工作上下文
 
@@ -103,16 +103,17 @@ Fresh work 仍须明确 `project` 或 `client_id + path`。`mode="worktree"` 始
 需要切换账号或窗口时，用 `post_session_message` 保存已确认的决策和当前进度。不知道旧 Session 身份时，通过 `list_sessions(project)` 发现并显式选择候选，读取交接后再恢复。完整恢复及已配置模型评审流程见[任务接续](SESSION_CONTINUITY.zh-CN.md)。
 
 `work_on_project` 的 `guidance_profile` 是可选的：显式值只覆盖指导文本；MCP 省略时
-使用当次请求的 `X-WebCodex-MCP-Profile`，header 省略才使用部署默认
-`WEBCODEX_MCP_HOST_PROFILE`。HTTP header 独立决定返回/等待策略，见
+使用当次请求的 `X-Zxcz-MCP-Profile`，header 省略才使用部署默认
+`ZXCZ_MCP_HOST_PROFILE`。HTTP header 独立决定返回/等待策略，见
 [MCP 客户端策略](MCP.zh-CN.md#同一-server-的客户端策略)。非 MCP/internal
 调用省略时仍回退到 `direct`。当前 workflow contract 保持共享的 `guidance` 和
-`model_protocol`；请求 `_wc.context=["webcodex.workflow"]` 时，通过 `tool_strategy`
+`model_protocol`；请求 `_wc.context=["zxcz.workflow"]` 时，通过 `tool_strategy`
 返回本次请求选中的 effective 策略。coding/review 角色位于独立的可选章节。
 
 - `direct`：简单 observation 直接调用最合适的 primitive；预先确定且独立的
   observations 可以批量执行，模型根据结果顺序决定 adaptive follow-up。
-- `host_code_mode`：Host 确实提供 native orchestration 时使用。预先确定的同类输入
+- `host_code_mode`（已废弃/已移除）：运行时仅支持 `direct`；通过环境变量传入会强制回退到
+  `direct`，通过请求头传入会直接报错。预先确定的同类输入
   首先使用工具自己的 canonical batch，不要拆成同类 micro-call 并发；预先确定、互相
   独立的 cross-tool read-only observation 才适合 Host 并行。native batch 之后若仍需
   cross-tool fan-out，partial evidence 仍有价值时优先 `Promise.allSettled`，只有真正的
@@ -144,7 +145,7 @@ Fresh work 仍须明确 `project` 或 `client_id + path`。`mode="worktree"` 始
   `read_tool_manifest(tool_name=...)` hint 都从 canonical `ToolDefinition` metadata 派生；
   它们只提供 guidance，不改变 `ToolCompositionPolicy`、authority、effect、permission、
   retry、idempotency 或 runtime scheduling，默认/broad ToolSpec 也不携带这批 metadata。
-  该 profile 不授予任何 WebCodex capability/authority，也不要求 nested WebCodex Code Mode。
+  该 profile 不授予任何 zxcz-runner capability/authority，也不要求 nested zxcz-runner Code Mode。
 - `code_mode`：简单单步 observation 仍直接调用；相关 search/read、跨文件定位或
   综合调查能减少外层模型往返时，优先 read-only Code Mode。在同一个 cell 内顺序
   完成依赖结果的 follow-up，只并发独立 observations。Raw child results 留在 cell
@@ -154,7 +155,7 @@ Fresh work 仍须明确 `project` 或 `client_id + path`。`mode="worktree"` 始
 这只是本次请求的 presentation 选择，不增加 admission、权限或 execution semantics，
 不写入 Session。Exact resume 可以重新选择，也不会根据 Window、Session 或历史调用
 猜测。未编译 Experimental Code Mode 时，显式 `code_mode` 被拒绝为无效输入。
-`work_on_project` startup 与后续普通工具的 `webcodex.workflow` context refresh
+`work_on_project` startup 与后续普通工具的 `zxcz.workflow` context refresh
 使用同一套 effective profile 规则；不会因为 Session/Window 历史选择发生漂移。
 
 这些策略共用 scope、recovery、validation truth、Job continuation 和 closeout。
@@ -165,13 +166,13 @@ Code Mode。Nested canonical authority、effects、evidence 和 retry certainty 
 
 ## 开始或继续任务
 
-新任务和显式 continuation 都使用 `work_on_project`。WebCodex 会保留有界 Workflow Session evidence，让 validation、review 与 handoff 可以指向同一轮工作，但 Workflow Session 不是认证凭据，也不会扩大 project authority。
+新任务和显式 continuation 都使用 `work_on_project`。zxcz-runner 会保留有界 Workflow Session evidence，让 validation、review 与 handoff 可以指向同一轮工作，但 Workflow Session 不是认证凭据，也不会扩大 project authority。
 
-普通使用不需要理解 WebCodex 内部的 continuity/audit field；这些属于 implementation/maintainer contract。
+普通使用不需要理解 zxcz-runner 内部的 continuity/audit field；这些属于 implementation/maintainer contract。
 
-共享的 `webcodex.workflow` 适用于各类项目任务，涵盖工具选择、权限、Session/Job 身份、
+共享的 `zxcz.workflow` 适用于各类项目任务，涵盖工具选择、权限、Session/Job 身份、
 重试、恢复和交付。需要代码实现或显式代码评审指导时，支持 `_wc` context sidecar 的
-MCP surface 可请求 `_wc.context=["webcodex.coding"]`。该可选章节包含 `coding` 和
+MCP surface 可请求 `_wc.context=["zxcz.coding"]`。该可选章节包含 `coding` 和
 `independent_review` 任务角色，只选择适用的角色。它仅提供模型指导，不是 Session 状态
 或权限，也不改变 Direct、Host Code Mode 或 Code Mode 工具策略。选择 CLI presentation
 不代表任务是编码；CLI 没有 `_wc` 路线，不应凭空构造参数请求章节。语言、格式化、测试
@@ -210,7 +211,7 @@ specialist `apply_patch` 遇到 `matching_mode_rejected` 时，保持 matching g
 
 对于确定性的 `context_mismatch`，同样消费有界 `read_files` recovery，并基于 current source 重新生成 patch；不要盲目重复相同 patch。若结果是 `outcome_unknown`，先检查 workspace，再决定是否允许任何写入重试。
 
-具体 matching metadata 与 transactional protocol 属于维护 WebCodex 本身时才需要的细节，应以 tool contract/tests 为准。
+具体 matching metadata 与 transactional protocol 属于维护 zxcz-runner 本身时才需要的细节，应以 tool contract/tests 为准。
 
 ## Validation
 
@@ -218,7 +219,7 @@ Formatting 属于收尾，不是每次编辑后的 validation。普通循环是�
 
 普通、可移植的 structured validation 优先使用 `project_validate`；只有确实需要高级生态专属选项时，才显式选择 `cargo_check`、`cargo_test`、`go_test` 等 specialist contract。先运行能够发现当前回归的最小检查，只有实际受影响的边界需要时才扩大范围。
 
-普通 package-scoped validation 使用 `project_validate.scope.packages`，由 WebCodex 在有界范围内校验后交给选定 adapter 转译；Rust 会在确定性排序、去重后映射为一次带重复 `-p` selector 的 Cargo 调用。只有确实需要高级 Cargo 专属 contract 时，才使用 `cargo_check` 的 `package` / `packages` specialist selector。
+普通 package-scoped validation 使用 `project_validate.scope.packages`，由 zxcz-runner 在有界范围内校验后交给选定 adapter 转译；Rust 会在确定性排序、去重后映射为一次带重复 `-p` selector 的 Cargo 调用。只有确实需要高级 Cargo 专属 contract 时，才使用 `cargo_check` 的 `package` / `packages` specialist selector。
 
 如果一个确定需要执行的 validation 超过 Server 管理的 synchronous grace，它会自动以**同一个 execution** handoff 为 Job，模型不需要调整 handoff timing。随后只继续独立的源码读取、搜索、diff/architecture inspection 或 review，再观察该 Job；不要为了“并行”额外启动 CPU-heavy validation。如果运行中的 validation 所覆盖源码随后发生 mutation，那么其结果只能算 stale/cache-warmup evidence，不能证明 final workspace；最终源码仍需重新运行 task-appropriate validation。
 
@@ -240,7 +241,7 @@ Closeout（含 `summary_only`）、`read_session_handoff` 和绑定 Session 的 
 
 ## 长时间运行的工作
 
-命令或 validation 超过同步等待窗口时，会作为同一条 WebCodex Job 继续执行。保留其精确 Job identity 与 parser-ready continuation；如果仍有有用的独立工作，就先继续这些工作，之后再 observe，不要为了“保持可见”反复轮询 running Job。只有下一步真正依赖 terminal result 时，才使用返回的 continuation；Server 会按照当前 MCP Host profile 对 observation wait 做有界适配。Runtime 内部仍保留 transport-neutral observation ceiling，而 MCP 等待会适配 Host budget。单个 Job 或任一 terminal result 即可推进时使用 `terminal`；预先确定的一组 Job 必须全部结束才能推进时使用 `all_terminal`。Recovery/continuation hint 不会授权对不确定 effect 做 retry。
+命令或 validation 超过同步等待窗口时，会作为同一条 zxcz-runner Job 继续执行。保留其精确 Job identity 与 parser-ready continuation；如果仍有有用的独立工作，就先继续这些工作，之后再 observe，不要为了“保持可见”反复轮询 running Job。只有下一步真正依赖 terminal result 时，才使用返回的 continuation；Server 会按照当前 MCP Host profile 对 observation wait 做有界适配。Runtime 内部仍保留 transport-neutral observation ceiling，而 MCP 等待会适配 Host budget。单个 Job 或任一 terminal result 即可推进时使用 `terminal`；预先确定的一组 Job 必须全部结束才能推进时使用 `all_terminal`。Recovery/continuation hint 不会授权对不确定 effect 做 retry。
 
 ## 手动多窗口协作
 
@@ -256,7 +257,7 @@ Closeout（含 `summary_only`）、`read_session_handoff` 和绑定 Session 的 
 
 ## 内部协议细节
 
-开发 WebCodex 本身时，直接阅读 maintainer contract，而不是继续扩充这份普通用户指南：
+开发 zxcz-runner 本身时，直接阅读 maintainer contract，而不是继续扩充这份普通用户指南：
 
 - [Session model](agent/session-model.md) —— Workflow Session continuity、message 与 evidence 语义。
 - [Authority model](agent/permission-model.md) —— execution authority 与 hard-safety layering。

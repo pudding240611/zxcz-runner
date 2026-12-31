@@ -50,13 +50,13 @@ CLI text must be identical with serde_json's default sorted map and its
 `preserve_order` map. Combined Server/Runner builds enable `preserve_order`
 through `agent-client-protocol-schema`; a Server-only test run does not cover
 that production dependency graph. Inspect the resolved graph with
-`cargo tree --locked -p webcodex -p webcodex-runner -e features -i serde_json`.
+`cargo tree --locked -p zxcz -p zxcz-runner -e features -i serde_json`.
 
 Run the same CLI snapshots and order regressions in both configurations:
 
 ```bash
-cargo test --locked -p webcodex --lib cli
-cargo test --locked -p webcodex --lib --features serde_json/preserve_order cli
+cargo test --locked -p zxcz --lib cli
+cargo test --locked -p zxcz --lib --features serde_json/preserve_order cli
 ```
 
 The Linux Server CI lane runs the default suite and a second CLI pass with
@@ -71,41 +71,41 @@ adopt the CLI text ordering policy.
 
 | Lane | Purpose | Default resources | Typical command |
 |---|---|---|---|
-| fast unit | Pure parsing, validation, helpers, local state machines, small fixtures. | No network, no global env mutation, no long sleeps. | `cargo test -p webcodex --lib tool_call` |
-| contract/schema | Keep metadata, registry, MCP `tools/list`, and runtime tool names synchronized. | No external network; in-process services are preferred. | `cargo test -p webcodex --lib metadata`; `cargo test -p webcodex --lib mcp` |
-| local integration | Exercise HTTP handlers, runtime dispatch, sessions, local agent registry, temp dirs, loopback listeners, and database fixtures. | Loopback only, isolated temp dirs, bounded waits, no shared mutable state without a lock. | `cargo test -p webcodex --lib runtime_http -- --nocapture`; `cargo test -p webcodex --lib session -- --nocapture` |
-| Runner/LSP real-process | Process-tree ownership, real shell timeout/stop, polling dispatch timing, Plugin startup, validation/Git `ManagedChild`, JobManager descendant cleanup, and native LSP child lifecycle. Runner coverage is gated by `runner-real-process-tests`, which also enables the LSP crate's `real-process-tests` feature; these tests are ignored by default execution and share the `runner_real_process_` name prefix. | Real local child processes only; no external network. Run serially because the assertions intentionally exercise OS scheduling and process teardown. | `cargo test --locked -p webcodex-runner -p webcodex-lsp --features runner-real-process-tests runner_real_process -- --ignored --test-threads=1` |
-| Process lifecycle real-process | `ManagedChild` ownership, graceful/forced termination, descendants, EOF, liveness, and reaping. Most lifecycle tests in the integration target are ignored; pure type/spawn-error smoke remains ordinary. | Real local helper processes and OS liveness probes. | `cargo test --locked -p webcodex-process --test managed_child -- --ignored --test-threads=1` |
-| Persistent-shell timing | Timeout, concurrent busy-state, close-vs-exec, idle expiry, descendant teardown, and heavy adversarial PowerShell timing/status coverage. Fast state/error/exit smoke remains ordinary. | Real shell processes; serial execution only. | `cargo test --locked -p webcodex-persistent-shell -- --ignored --test-threads=1` |
+| fast unit | Pure parsing, validation, helpers, local state machines, small fixtures. | No network, no global env mutation, no long sleeps. | `cargo test -p zxcz --lib tool_call` |
+| contract/schema | Keep metadata, registry, MCP `tools/list`, and runtime tool names synchronized. | No external network; in-process services are preferred. | `cargo test -p zxcz --lib metadata`; `cargo test -p zxcz --lib mcp` |
+| local integration | Exercise HTTP handlers, runtime dispatch, sessions, local agent registry, temp dirs, loopback listeners, and database fixtures. | Loopback only, isolated temp dirs, bounded waits, no shared mutable state without a lock. | `cargo test -p zxcz --lib runtime_http -- --nocapture`; `cargo test -p zxcz --lib session -- --nocapture` |
+| Runner/LSP real-process | Process-tree ownership, real shell timeout/stop, polling dispatch timing, Plugin startup, validation/Git `ManagedChild`, JobManager descendant cleanup, and native LSP child lifecycle. Runner coverage is gated by `runner-real-process-tests`, which also enables the LSP crate's `real-process-tests` feature; these tests are ignored by default execution and share the `runner_real_process_` name prefix. | Real local child processes only; no external network. Run serially because the assertions intentionally exercise OS scheduling and process teardown. | `cargo test --locked -p zxcz-runner -p zxcz-lsp --features runner-real-process-tests runner_real_process -- --ignored --test-threads=1` |
+| Process lifecycle real-process | `ManagedChild` ownership, graceful/forced termination, descendants, EOF, liveness, and reaping. Most lifecycle tests in the integration target are ignored; pure type/spawn-error smoke remains ordinary. | Real local helper processes and OS liveness probes. | `cargo test --locked -p zxcz-process --test managed_child -- --ignored --test-threads=1` |
+| Persistent-shell timing | Timeout, concurrent busy-state, close-vs-exec, idle expiry, descendant teardown, and heavy adversarial PowerShell timing/status coverage. Fast state/error/exit smoke remains ordinary. | Real shell processes; serial execution only. | `cargo test --locked -p zxcz-persistent-shell -- --ignored --test-threads=1` |
 | Windows WSL2 idle and file access | Verify cold history by Project Ref, idle inventory, native Windows and WSL tasks, Session continuity and hot revocation. | Native Windows, dogfood Server and Runner binaries, one stopped disposable WSL2 distribution. The test starts and terminates that distribution. | `python scripts/e2e_windows_wsl_idle.py --distro MyTestDistro`. Add `--released-bin-dir PATH` to create the Session with released binaries and upgrade the Runner first. |
 | Desktop Windows real-process | Windows Desktop stdin-EOF shutdown and bounded-command process-tree reclamation. These tests are ignored by the ordinary Desktop suite and share the `desktop_real_process_windows_` name prefix. | Real local child processes only; no external network. Run serially so PowerShell startup and process teardown do not compete with the ordinary Desktop libtest pool. | `cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml desktop_real_process_windows_ -- --ignored --test-threads=1` |
-| Session ledger scale/recovery | Construct actual retained Session snapshots, restore exact Active/Closed identities, measure full-ledger writes and bounded reads at 100/1,000/10,000 minimal Sessions. The small smoke and damaged-copy checks are ordinary unit tests. | Disposable temporary files; larger experiment explicitly ignored, serial, no production data or timing threshold. | `cargo test --locked -p webcodex-workflow-session --lib session_store_scale_and_recovery -- --ignored --test-threads=1 --nocapture` |
+| Session ledger scale/recovery | Construct actual retained Session snapshots, restore exact Active/Closed identities, measure full-ledger writes and bounded reads at 100/1,000/10,000 minimal Sessions. The small smoke and damaged-copy checks are ordinary unit tests. | Disposable temporary files; larger experiment explicitly ignored, serial, no production data or timing threshold. | `cargo test --locked -p zxcz-workflow-session --lib session_store_scale_and_recovery -- --ignored --test-threads=1 --nocapture` |
 | slow/manual ignored | Valuable coverage that is local but slow, serial, large-input, or global-state-sensitive. | Explicit operator opt-in; often `--ignored` and `--test-threads=1`. | Run the specific ignored test/filter documented by its subsystem. |
 | e2e/deployment smoke | Prove that binaries, local services, MCP schema, artifact transfer, and an agent can work together. | Temporary local services and loopback ports; real deployment only when explicitly requested. | `bash scripts/e2e_zero_config_ws.sh`; `bash scripts/smoke_deployment.sh`; `bash scripts/smoke_artifact_transfer.sh` |
-| reconnect continuity | Runner disconnect/reconnect layer independence, stale-not-ready observations, reconciliation-aware recovering/lost transitions, server-restart durable Session plus explicit-session continuity, meaningful-activity scoping, and version-mismatch diagnostics. | In-process fixtures, no external network. | `cargo test -p webcodex --lib reconnect` |
-| trusted smoke | Disposable git fixture full chain (start → edit → failing shell validation → fix → pass → git review → finish) asserting zero approval interruptions under `trusted_agent` authority, resolved failure evidence, dirty-worktree advisory-only, and bounded payloads; prints baseline counters. | Temp git fixture, no external network. | `cargo test -p webcodex --lib trusted_smoke` |
+| reconnect continuity | Runner disconnect/reconnect layer independence, stale-not-ready observations, reconciliation-aware recovering/lost transitions, server-restart durable Session plus explicit-session continuity, meaningful-activity scoping, and version-mismatch diagnostics. | In-process fixtures, no external network. | `cargo test -p zxcz --lib reconnect` |
+| trusted smoke | Disposable git fixture full chain (start → edit → failing shell validation → fix → pass → git review → finish) asserting zero approval interruptions under `trusted_agent` authority, resolved failure evidence, dirty-worktree advisory-only, and bounded payloads; prints baseline counters. | Temp git fixture, no external network. | `cargo test -p zxcz --lib trusted_smoke` |
 | real-process reconnect harness | Boot a real server plus reconciliation-capable runner, assert layered connection observations, crash the runner (layers degrade independently; running job enters `recovering`), restart with a new runner instance (old job is fenced to terminal `lost` with `runner_instance_replaced`, no server restart), then restart the server and verify runner auto-reconnect plus durable Session lookup and continuation by the original explicit `session_id`. It also prints post-deploy smoke facts (server version/commit, authority mode, version compatibility, runner shell dialect). | Local processes and loopback ports. | `bash scripts/e2e_reconnect_ws.sh` |
 | real-process Session/model continuity | Real MCP gateway, Server, WebSocket Runner and model API adapter: save decisions/progress, restart Server, discover and explicitly resume the same Session with a second same-user credential, deny foreign-owner/missing-scope calls, complete both Responses and chat-completions SSE Runs with recovered context, fence exact/changed initiation retries, and retain closed history. | Temporary users, credentials, Git repository, XDG/state roots and loopback model server; no paid model or production services. Build dogfood Server/Runner binaries first. | `python3 scripts/e2e_session_continuity_ws.py`. |
-| real-process hosted-connect harness | Build the real Server, Runner, and CLI; start a shared-key-enabled loopback Server; run `webcodex connect`; verify same-key project visibility and a read, cross-key isolation, detached Runner survival, repeated-connect PID reuse, hosted `runner status`, explicit stop, secret-safe output/log/state, and an untouched Git checkout. | Local processes, isolated XDG config/state roots, a temp Git project, bounded curl and outer timeout, trap cleanup; never production. | `bash scripts/e2e_hosted_connect.sh` |
+| real-process hosted-connect harness | Build the real Server, Runner, and CLI; start a shared-key-enabled loopback Server; run `zxcz connect`; verify same-key project visibility and a read, cross-key isolation, detached Runner survival, repeated-connect PID reuse, hosted `runner status`, explicit stop, secret-safe output/log/state, and an untouched Git checkout. | Local processes, isolated XDG config/state roots, a temp Git project, bounded curl and outer timeout, trap cleanup; never production. | `bash scripts/e2e_hosted_connect.sh` |
 | real-process job reconciliation harness | Boot a real server plus a WebSocket runner that advertises `job_state_reconciliation`. Scenario A keeps a raw async Job running across a SERVER-only restart and asserts the SAME runner instance, original `job_id`, preserved ownership/project/session, non-regressing sequence/log cursors, `recovered_after_server_restart`, original-process stop, and one side-effect set. Scenario B lets a Job complete while the Server is offline and reconciles the terminal result without duplicate logs or execution. Scenario C forces `run_process` past its synchronous grace window, then proves the handed-off structured Job survives a Server restart and an old Server-epoch observation token refreshes immediately for the same `job_id`. Scenario D uses a delayed Cargo fixture to force a real `cargo_check` validation handoff past its sync window, then proves the same restart/token-refresh/stop contract with the validation command started exactly once. Ordinary Runner-owned Jobs keep the Runner process alive for these scenarios; `run_detached_process` restart survival is a separate supervisor-ownership contract covered by its focused Runner suites and production dogfood. | Local processes, temp dirs/ports/tokens, and a temp project; no production services or QUIC certs. Scenario D intentionally takes roughly the validation sync window plus restart time. | `bash scripts/e2e_job_reconciliation_ws.sh` |
-| real-process job recovery failure/non-reconciliation harness | Cover the failure and non-reconciliation paths the happy-path reconciliation harness omits, using `WEBCODEX_JOB_RECOVERY_GRACE_SECS=10` (clamped, above the 5s floor) so the deadline is bounded without waiting the 120s default. Scenario C: kill the runner only (server stays up), let the job enter `recovering`, and assert the non-request-triggered recovery-timeout sweep transitions it to `lost` with `runner_recovery_deadline_exceeded`, `ended_at` set once, one list record, stop-on-lost stable, and the command never re-executes. Scenario D: instance B replaces instance A (same client_id, new `agent_instance_id`); A's job becomes `lost` with `runner_instance_replaced`, B starts its own new job, A's late update is rejected, first `ended_at`/reason preserved. Scenario E: a generation-2 Runner registered with `WEBCODEX_RUNNER_DISABLE_JOB_STATE_RECONCILIATION=1` (no capability, no inventory) dispatches a job and, on disconnect, deterministically fences it to `lost` with `runner_disconnected_without_reconciliation` (never `recovering`); after a server restart its public lost receipt remains observable within retention, and a same-client new no-reconciliation instance cannot revive execution. Scenario F: a long job across three server restarts keeps the same `job_id`, runs the command once, keeps `last_update_seq`/log cursors non-regressing and markers non-duplicating, and reaches a terminal `stopped` that survives a third restart with `ended_at` unchanged by terminal inventory replay. | Local processes, temp dirs/ports/tokens, and a temp project; no production services or QUIC certs. | `bash scripts/e2e_job_recovery_failures_ws.sh` |
-| project-scoped parent-root admission | Real `webcodex share --auth oauth --project-roots DIR` process with a real Server and WebSocket Runner: authorize with PKCE S256, then admit an already-registered project, a new Git directory and a new non-Git directory through the MCP `work_on_project` entry point, create and resume a managed worktree, collapse concurrent admissions to one project identity, and assert denials for out-of-root, prefix-sibling, symlink-escape and missing roots plus exact-path credentials keeping their fence. Also covers root replacement, omitted-flag restore and `--no-project-roots` clearing without revival. | Temporary state dir, loopback ports, a temp fixture root; re-authorizes each share launch instead of reusing a token. Unix only. | `python3 scripts/e2e_project_share_roots.py --bin-dir <dogfood bin dir>` |
-| security auth matrix | Cover OAuth, scope policy, shared-key behavior, token classes, read-only session guards, and denied mutations. | No external identity provider by default; use local fixtures and synthetic tokens. | `cargo test -p webcodex --lib oauth -- --nocapture`; `cargo test -p webcodex --lib scope -- --nocapture`; `cargo test -p webcodex --lib metadata -- --nocapture` |
+| real-process job recovery failure/non-reconciliation harness | Cover the failure and non-reconciliation paths the happy-path reconciliation harness omits, using `ZXCZ_JOB_RECOVERY_GRACE_SECS=10` (clamped, above the 5s floor) so the deadline is bounded without waiting the 120s default. Scenario C: kill the runner only (server stays up), let the job enter `recovering`, and assert the non-request-triggered recovery-timeout sweep transitions it to `lost` with `runner_recovery_deadline_exceeded`, `ended_at` set once, one list record, stop-on-lost stable, and the command never re-executes. Scenario D: instance B replaces instance A (same client_id, new `agent_instance_id`); A's job becomes `lost` with `runner_instance_replaced`, B starts its own new job, A's late update is rejected, first `ended_at`/reason preserved. Scenario E: a generation-2 Runner registered with `ZXCZ_RUNNER_DISABLE_JOB_STATE_RECONCILIATION=1` (no capability, no inventory) dispatches a job and, on disconnect, deterministically fences it to `lost` with `runner_disconnected_without_reconciliation` (never `recovering`); after a server restart its public lost receipt remains observable within retention, and a same-client new no-reconciliation instance cannot revive execution. Scenario F: a long job across three server restarts keeps the same `job_id`, runs the command once, keeps `last_update_seq`/log cursors non-regressing and markers non-duplicating, and reaches a terminal `stopped` that survives a third restart with `ended_at` unchanged by terminal inventory replay. | Local processes, temp dirs/ports/tokens, and a temp project; no production services or QUIC certs. | `bash scripts/e2e_job_recovery_failures_ws.sh` |
+| project-scoped parent-root admission | Real `zxcz share --auth oauth --project-roots DIR` process with a real Server and WebSocket Runner: authorize with PKCE S256, then admit an already-registered project, a new Git directory and a new non-Git directory through the MCP `work_on_project` entry point, create and resume a managed worktree, collapse concurrent admissions to one project identity, and assert denials for out-of-root, prefix-sibling, symlink-escape and missing roots plus exact-path credentials keeping their fence. Also covers root replacement, omitted-flag restore and `--no-project-roots` clearing without revival. | Temporary state dir, loopback ports, a temp fixture root; re-authorizes each share launch instead of reusing a token. Unix only. | `python3 scripts/e2e_project_share_roots.py --bin-dir <dogfood bin dir>` |
+| security auth matrix | Cover OAuth, scope policy, shared-key behavior, token classes, read-only session guards, and denied mutations. | No external identity provider by default; use local fixtures and synthetic tokens. | `cargo test -p zxcz --lib oauth -- --nocapture`; `cargo test -p zxcz --lib scope -- --nocapture`; `cargo test -p zxcz --lib metadata -- --nocapture` |
 
 The MCP Apps' DOM/message-order regression tests run without browser or npm
 dependencies: `node --test src/mcp_tests/*.test.mjs`. They execute the embedded
 HTML scripts with deterministic Host messages and timers, covering initialization
 ordering, terminal Goal convergence, foreground dispatch, finish retries, and
 successive continuation Attempts. Rust projection and capability tests use
-`cargo test --locked -p webcodex --lib result_app`,
-`cargo test --locked -p webcodex --lib goal`, and
-`cargo test --locked -p webcodex --lib agent_continuation`.
+`cargo test --locked -p zxcz --lib result_app`,
+`cargo test --locked -p zxcz --lib goal`, and
+`cargo test --locked -p zxcz --lib agent_continuation`.
 
 ## Read snapshots and range planning
 
-`cargo test --locked -p webcodex --lib read_cache` covers bounded Session
+`cargo test --locked -p zxcz --lib read_cache` covers bounded Session
 snapshot retention and read-only singleflight ownership. Run
-`cargo test --locked -p webcodex --lib read_files` for the canonical read path,
+`cargo test --locked -p zxcz --lib read_files` for the canonical read path,
 range planning, byte-limit fallback, revision fences, and Runner replacement.
 These use deterministic in-memory Runner fixtures, not deployed Runners.
 
@@ -126,7 +126,7 @@ and the in-flight index to 128 entries (excess reads bypass sharing).
 When several linked Git worktrees independently run Rust checks,
 their default per-worktree `target/` directories can duplicate large amounts of
 dependency build output. This is developer build-time/disk overhead, not a
-WebCodex Runtime or end-to-end task latency claim. Set `CARGO_TARGET_DIR`
+zxcz-runner Runtime or end-to-end task latency claim. Set `CARGO_TARGET_DIR`
 explicitly when intentionally sharing a build cache across linked worktrees.
 
 Use PowerShell from the selected worktree:
@@ -134,7 +134,7 @@ Use PowerShell from the selected worktree:
 ```powershell
 & ./scripts/cargo_shared_worktree_target.ps1 `
     -WorktreePath . `
-    -CargoArgs @('test', '--locked', '-p', 'webcodex', '--lib', 'tool_call') `
+    -CargoArgs @('test', '--locked', '-p', 'zxcz', '--lib', 'tool_call') `
     -DryRun
 ```
 
@@ -174,7 +174,7 @@ Plain `cargo test` must work without a special environment variable or wrapper,
 including when launched from an interactive console. On high-core developer or shared
 hosts, `bash scripts/test_server.sh` is an optional resource-control entry point for the
 complete Server package lane. It runs the same package command as ordinary Linux CI
-(`cargo test --locked -p webcodex`) but, when `RUST_TEST_THREADS` is unset, caps
+(`cargo test --locked -p zxcz`) but, when `RUST_TEST_THREADS` is unset, caps
 libtest fan-out at the smaller of the detected logical CPU count and 32. Set
 `RUST_TEST_THREADS` explicitly when intentionally testing another concurrency level.
 Cargo `-j` / `CARGO_BUILD_JOBS` controls compilation, not libtest execution concurrency.
@@ -183,7 +183,7 @@ parallelism; keep the original failing entry point in the final regression evide
 
 ## Explicit High-Cost Local Evidence
 
-The retired WebCodex multi-surface local-agent E2E harness (`e2e_local_agent_execution.py`) and dated-revision MCP conformance referee (`mcp_conformance.sh`) have been removed along with the `cli` / `adaptive` / `2026-07-28` MCP surfaces; `zxcz-v1` protocol coverage lives directly in `src/mcp_tests/zxcz_v1.rs`.
+The retired zxcz-runner multi-surface local-agent E2E harness (`e2e_local_agent_execution.py`) and dated-revision MCP conformance referee (`mcp_conformance.sh`) have been removed along with the `cli` / `adaptive` / `2026-07-28` MCP surfaces; `zxcz-v1` protocol coverage lives directly in `src/mcp_tests/zxcz_v1.rs`.
 It also verifies gateway-only tools, hidden canonical `occurrence` edits through
 a direct call, executable `next:` lines without duplicate selectors/defaults,
 reset deduplication and sparse workspace-status output.
@@ -229,7 +229,7 @@ feedback. Running without `--probe-only` contacts paid model APIs; ordinary test
 never run it. Byte counts are not tokenizer measurements, and model feedback is
 not proof until checked against actual receipts/fixture state.
 
-Run `cargo test --locked -p webcodex --lib cloudflare_transport -- --ignored --test-threads=1`
+Run `cargo test --locked -p zxcz --lib cloudflare_transport -- --ignored --test-threads=1`
 for Unix process-tree/pipe/version cancellation fixtures. Real
 Cloudflare/ChatGPT and unexecuted native platforms must be reported separately.
 
@@ -237,11 +237,11 @@ Ordinary `cargo test` and ordinary CI intentionally skip ignored timing/real-pro
 coverage. Run the smallest relevant group locally when changing one of these boundaries:
 
 ```bash
-cargo test --locked -p webcodex-runner -p webcodex-lsp --features runner-real-process-tests runner_real_process -- --ignored --test-threads=1
-cargo test --locked -p webcodex-process --test managed_child -- --ignored --test-threads=1
-cargo test --locked -p webcodex-persistent-shell -- --ignored --test-threads=1
-cargo test --locked -p webcodex --lib tool_runtime_real_process_ -- --ignored --test-threads=1
-cargo test --locked -p webcodex-runner profile_preparation_obeys_total_job_deadline -- --ignored --test-threads=1
+cargo test --locked -p zxcz-runner -p zxcz-lsp --features runner-real-process-tests runner_real_process -- --ignored --test-threads=1
+cargo test --locked -p zxcz-process --test managed_child -- --ignored --test-threads=1
+cargo test --locked -p zxcz-persistent-shell -- --ignored --test-threads=1
+cargo test --locked -p zxcz --lib tool_runtime_real_process_ -- --ignored --test-threads=1
+cargo test --locked -p zxcz-runner profile_preparation_obeys_total_job_deadline -- --ignored --test-threads=1
 cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml desktop_real_process_windows_ -- --ignored --test-threads=1
 ```
 
@@ -294,12 +294,12 @@ The lanes above define test semantics; workflows decide when to run them.
 - v0.5 removes the Action adapter and its compatibility feature/lane. Canonical
   contract tests and HTTP negative tests verify that retired tool names and routes
   remain unavailable; MCP and Runtime API authority/provenance tests stay active.
-- Linux Rust execution remains package-sharded: the server package `webcodex`, the
+- Linux Rust execution remains package-sharded: the server package `zxcz`, the
   Runner/LSP packages, and the remaining workspace crates run in parallel. The
   Runner/LSP shard compiles with `--features runner-real-process-tests` to prevent
   bitrot while ordinary local runs skip compiling manual real-process test bodies;
   ordinary libtest execution does not execute ignored tests. The remainder shard uses
-  `--workspace --exclude webcodex --exclude webcodex-runner --exclude webcodex-lsp`,
+  `--workspace --exclude zxcz --exclude zxcz-runner --exclude zxcz-lsp`,
   so newly added workspace members enter CI automatically rather than depending on a
   hand-maintained package list. The split changes scheduling, not process-ownership coverage.
 - Linux tooling runs in parallel with the Rust shards and retains
@@ -356,13 +356,13 @@ Only a classifier-disabled lane may be skipped.
   while diagnosing these tests.
 - Tests that touch HTTP/auth behavior must use `AuthEnvGuard` or an equivalent
   `TEST_ENV_LOCK` guard for auth mode env, especially
-  `WEBCODEX_SHARED_KEY_ENABLED`, `WEBCODEX_ALLOW_ANONYMOUS`,
-  and `WEBCODEX_OAUTH2_SHARED_KEY_BRIDGE`. Managed-token rejection tests should
+  `ZXCZ_SHARED_KEY_ENABLED`, `ZXCZ_ALLOW_ANONYMOUS`,
+  and `ZXCZ_OAUTH2_SHARED_KEY_BRIDGE`. Managed-token rejection tests should
   explicitly disable direct shared-key fallback and open anonymous mode before
   asserting that an unknown or wrong bearer returns 401.
 - Keep the auth-mode semantics separate in tests:
-  `WEBCODEX_SHARED_KEY_ENABLED` is direct Bearer shared-key fallback, while
-  `WEBCODEX_OAUTH2_SHARED_KEY_BRIDGE` is only the OAuth authorize bridge.
+  `ZXCZ_SHARED_KEY_ENABLED` is direct Bearer shared-key fallback, while
+  `ZXCZ_OAUTH2_SHARED_KEY_BRIDGE` is only the OAuth authorize bridge.
   Quick-start shared-key mode intentionally accepts an unknown non-`wc_` Bearer
   as a lightweight shared-key principal, but invalid `wc_` managed-token
   prefixes and empty or whitespace Bearer values must still be rejected.
@@ -407,7 +407,7 @@ for EOF and surfaces as a misleading Runner command timeout. These tests assert 
 semantics, not scheduler latency, so they belong in the ordinary lane:
 
 ```bash
-cargo test --locked -p webcodex --lib runner_fixtures
+cargo test --locked -p zxcz --lib runner_fixtures
 ```
 
 For a newly reported console-only or cross-suite failure, use this sequence:
@@ -453,7 +453,7 @@ the workspace, so crate-local tests (including Runner tests) are included. Using
 the Git index as the source set excludes ordinary untracked `target/` output and
 scratch files without maintaining a second ignore list. It does not access the
 network or modify the workspace. The output includes a
-stable tab-separated area summary for the root `webcodex` package and each
+stable tab-separated area summary for the root `zxcz` package and each
 `crates/*` member, plus sanitized risk clues. Use
 `bash scripts/test_inventory.sh --details` for a full sanitized file/line list,
 and `bash scripts/test_inventory.sh --self-test` to exercise the inventory
@@ -466,7 +466,7 @@ Recent structure work moved large test groups out of production roots:
 - OAuth HTTP endpoint tests are rooted at `src/oauth_http/tests.rs` and grouped
   by endpoint/domain under `src/oauth_http/tests/*`.
 - CLI tests are grouped under
-  `crates/webcodex-cli/src/webcodex_cli/tests/*`.
+  `crates/zxcz/src/zxcz_cli/tests/*`.
 - CLI help smoke coverage lives with the CLI test modules and covers common
   help entry points, so new command help should extend that smoke coverage.
 - Runtime HTTP tests live under `src/runtime_http/tests/*`; historical ignored
@@ -475,7 +475,7 @@ Recent structure work moved large test groups out of production roots:
 
 Do not add large ordinary test blocks to production facade files when one of
 these `tests/` module trees already exists. Exact full-suite pass counts should
-come from a fresh `cargo test -p webcodex --lib` run; this document should not be
+come from a fresh `cargo test -p zxcz --lib` run; this document should not be
 treated as the source of truth for exact counts.
 
 ## Runner observability contract

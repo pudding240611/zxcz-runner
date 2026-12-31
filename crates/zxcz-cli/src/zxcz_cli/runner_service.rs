@@ -142,7 +142,7 @@ pub(crate) fn run_runner_install_service(
         ""
     };
     let status_command = shell_command(&[
-        "webcodex".to_string(),
+        "zxcz".to_string(),
         "runner".to_string(),
         "status".to_string(),
         "--scope".to_string(),
@@ -347,7 +347,7 @@ fn render_runner_readiness_summary(
         let command = format!(
             "{} /path/to/project",
             shell_command(&[
-                "webcodex".to_string(),
+                "zxcz".to_string(),
                 "project".to_string(),
                 "register".to_string(),
                 "--config".to_string(),
@@ -372,7 +372,7 @@ fn render_runner_readiness_summary(
                     "\nRunner connected, but configured project changes are not fully loaded.\n",
                 );
                 out.push_str("\nRunner restart required.\n");
-                out.push_str("\nNext:\n  Restart the existing Runner, then check `webcodex runner status` again.\n");
+                out.push_str("\nNext:\n  Restart the existing Runner, then check `zxcz runner status` again.\n");
             }
             (_, Some(0)) => {
                 out.push_str("\nNo project is configured locally.\n");
@@ -637,7 +637,7 @@ mod tests {
         );
         assert!(
             zero.contains(
-                "webcodex project register --config /tmp/webcodex/runner.toml /path/to/project"
+                "zxcz project register --config /tmp/webcodex/runner.toml /path/to/project"
             ),
             "{zero}"
         );
@@ -776,7 +776,7 @@ mod tests {
         );
         assert_eq!(
             service_unit_name(
-                Path::new("/etc/systemd/system/webcodex-runner.service"),
+                Path::new("/etc/systemd/system/zxcz-runner.service"),
                 RUNNER_SERVICE_UNIT,
             ),
             RUNNER_SERVICE_UNIT

@@ -36,6 +36,12 @@ pub struct ManagedChild {
     leader_reaped: bool,
     // Optional ephemeral Linux cgroups v2 leaf for this job.
     cgroup: Option<crate::LinuxCgroupV2>,
+    // Linux 5.3+ race-free process handle for the direct child leader
+    // (`pidfd_open` + `pidfd_send_signal`), avoiding PID-reuse races when
+    // signaling the leader. `None` on older kernels (`ENOSYS`) or restricted
+    // environments, gracefully falling back to process-group signaling.
+    #[cfg(target_os = "linux")]
+    pidfd: Option<std::os::fd::OwnedFd>,
 }
 
 impl std::fmt::Debug for ManagedChild {
@@ -153,6 +159,8 @@ impl ManagedChild {
         pre_exec_consumed.store(true, Ordering::Release);
         let child = spawn_result?;
         let pgid = child.id();
+        #[cfg(target_os = "linux")]
+        let pidfd = try_open_pidfd(pgid);
         Ok(Self {
             child,
             pgid,
@@ -161,6 +169,8 @@ impl ManagedChild {
             leader_status: None,
             leader_reaped: false,
             cgroup,
+            #[cfg(target_os = "linux")]
+            pidfd,
         })
     }
 
@@ -355,6 +365,8 @@ impl ManagedChild {
     /// `ESRCH` (group already gone) is treated as idempotent success.
     pub fn terminate_tree(&mut self) -> io::Result<()> {
         let cgroup_err = self.cgroup.as_ref().and_then(|cg| cg.kill_all().err());
+        #[cfg(target_os = "linux")]
+        let _ = self.signal_leader_pidfd(libc::SIGKILL);
         let pgid_res = if self.pgid_signal_fenced.load(Ordering::Acquire) {
             Ok(())
         } else {
@@ -441,6 +453,8 @@ impl ManagedChild {
                 None => Ok(GracefulTermination::Unsupported),
             };
         }
+        #[cfg(target_os = "linux")]
+        let _ = self.signal_leader_pidfd(libc::SIGTERM);
         match signal_group(self.pgid, libc::SIGTERM)? {
             true => Ok(GracefulTermination::Requested),
             false => {
@@ -511,6 +525,8 @@ impl Drop for ManagedChild {
         // handle still owns the PGID and has not fenced `-pgid` signaling.
         // Atomically fence `pgid_signal_fenced` before reaping the direct
         // child so no later path can ever signal a recycled PGID.
+        #[cfg(target_os = "linux")]
+        let _ = self.signal_leader_pidfd(libc::SIGKILL);
         if !self.pgid_signal_fenced.load(Ordering::Acquire) {
             let _ = signal_group(self.pgid, libc::SIGKILL);
             self.pgid_signal_fenced.store(true, Ordering::Release);
@@ -1014,5 +1030,132 @@ mod pgid_pinning_tests {
             ManagedChild::spawn_with_options(&mut cmd, options).expect("spawn with cgroup limits");
         let status = child.wait().expect("wait child");
         assert!(status.success());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+enum PidfdSignalOutcome {
+    Delivered,
+    Exited,
+    Fallback,
+    Error(i32),
+}
+
+#[cfg(target_os = "linux")]
+fn try_open_pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+
+    let pid = libc::pid_t::try_from(pid).ok()?;
+    // SAFETY: `SYS_pidfd_open` with flags=0 opens a close-on-exec file
+    // descriptor referring to `pid` on Linux >= 5.3. Returns -1 with ENOSYS on
+    // older kernels, in which case we gracefully fall back to `None`.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) };
+    if fd >= 0 {
+        // SAFETY: `fd` is a newly created, owned file descriptor from the kernel.
+        Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as libc::c_int) })
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn classify_pidfd_send_signal_errno(errno: i32) -> PidfdSignalOutcome {
+    match errno {
+        libc::ESRCH => PidfdSignalOutcome::Exited,
+        libc::ENOSYS => PidfdSignalOutcome::Fallback,
+        other => PidfdSignalOutcome::Error(other),
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ManagedChild {
+    /// True when a Linux `pidfd_open` descriptor is held for the direct child.
+    #[cfg(test)]
+    pub(crate) fn has_pidfd(&self) -> bool {
+        self.pidfd.is_some()
+    }
+
+    /// Race-free signal delivery to the direct child leader via
+    /// `pidfd_send_signal`. Gracefully returns [`PidfdSignalOutcome::Fallback`]
+    /// when `pidfd_open` / `pidfd_send_signal` is unavailable (`ENOSYS`).
+    fn signal_leader_pidfd(&self, signal: i32) -> PidfdSignalOutcome {
+        use std::os::fd::AsRawFd;
+
+        let Some(ref fd) = self.pidfd else {
+            return PidfdSignalOutcome::Fallback;
+        };
+        // SAFETY: `fd` is a valid pidfd owned by `self`, `siginfo` is NULL, and
+        // `flags` is 0 per `pidfd_send_signal(2)`.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0 as libc::c_uint,
+            )
+        };
+        if rc == 0 {
+            PidfdSignalOutcome::Delivered
+        } else {
+            let errno = io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EINVAL);
+            classify_pidfd_send_signal_errno(errno)
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_pidfd_tests {
+    use super::*;
+
+    #[test]
+    fn pidfd_send_signal_errno_classification_handles_enosys_and_esrch() {
+        assert_eq!(
+            classify_pidfd_send_signal_errno(libc::ENOSYS),
+            PidfdSignalOutcome::Fallback
+        );
+        assert_eq!(
+            classify_pidfd_send_signal_errno(libc::ESRCH),
+            PidfdSignalOutcome::Exited
+        );
+        assert_eq!(
+            classify_pidfd_send_signal_errno(libc::EPERM),
+            PidfdSignalOutcome::Error(libc::EPERM)
+        );
+    }
+
+    #[test]
+    fn pidfd_open_and_send_signal_reap_child_without_pid_reuse_race() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg("sleep 30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = ManagedChild::spawn(&mut cmd).expect("spawn sleep child");
+
+        if !child.has_pidfd() {
+            // Kernel < 5.3 or restricted container without pidfd_open: verify
+            // graceful fallback still terminates cleanly.
+            assert_eq!(child.signal_leader_pidfd(0), PidfdSignalOutcome::Fallback);
+            child.terminate_tree().expect("fallback terminate_tree");
+            assert!(child.wait_tree_exit(Duration::from_secs(5)).unwrap());
+            return;
+        }
+
+        // Signal 0 probes liveness race-free via pidfd.
+        assert_eq!(child.signal_leader_pidfd(0), PidfdSignalOutcome::Delivered);
+
+        // Terminate via ManagedChild (uses pidfd_send_signal + process group).
+        child.terminate_tree().expect("terminate_tree");
+        assert!(child.wait_tree_exit(Duration::from_secs(5)).unwrap());
+        let _ = child.wait().expect("reap terminated leader");
+
+        // After reaping, the pidfd permanently reports Exited (ESRCH) even if
+        // the kernel reuses the numeric PID.
+        assert_eq!(child.signal_leader_pidfd(0), PidfdSignalOutcome::Exited);
     }
 }

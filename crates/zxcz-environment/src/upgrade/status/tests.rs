@@ -77,6 +77,7 @@ fn projection_uses_only_allowlisted_component_metadata_and_never_private_canarie
         env_file: Some(PathBuf::from(canary)),
         environment: BTreeMap::from([(canary.into(), canary.into())]),
         linux_socket: None,
+        exact_brand: false,
     }];
     store.save_environment(&journal.record).unwrap();
     save(&store, &journal).unwrap();

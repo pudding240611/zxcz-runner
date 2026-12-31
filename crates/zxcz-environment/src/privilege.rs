@@ -528,6 +528,7 @@ mod tests {
             env_file: None,
             environment: BTreeMap::new(),
             linux_socket: None,
+            exact_brand: false,
         }
     }
 

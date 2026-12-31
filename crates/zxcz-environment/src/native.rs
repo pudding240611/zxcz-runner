@@ -2281,6 +2281,7 @@ pub fn service_spec(
         } else {
             None
         },
+        exact_brand: false,
     })
 }
 

@@ -124,6 +124,45 @@ fn plan(spec: &ServiceSpec, session_dir: &Path) -> Result<HelperPlan, ServiceErr
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn helper_plist_rel_path(plan: &HelperPlan) -> PathBuf {
+    PathBuf::from("Library/LaunchAgents").join(format!("{}{}.plist", plan.label_prefix, plan.id))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn render_helper_plist(plan: &HelperPlan) -> Result<String, ServiceError> {
+    let program = plan.program.to_str().ok_or_else(|| {
+        ServiceError::new(
+            ServiceErrorCode::InvalidSpec,
+            "Computer helper program path is not UTF-8",
+        )
+    })?;
+    let dir = plan.session_dir.to_str().ok_or_else(|| {
+        ServiceError::new(
+            ServiceErrorCode::InvalidSpec,
+            "Computer session path is not UTF-8",
+        )
+    })?;
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{}{}</string><key>ProgramArguments</key><array><string>{}</string><string>--computer-session-helper</string><string>--session-state-dir</string><string>{}</string></array><key>LimitLoadToSessionType</key><string>Aqua</string><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string><!-- {} --></dict></plist>\n",
+        plan.label_prefix,
+        xml_escape(&plan.id),
+        xml_escape(program),
+        xml_escape(dir),
+        xml_escape(&plan.marker)
+    ))
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn status(plan: &HelperPlan, ownership: Ownership) -> ServiceStatus {
     ServiceStatus {
         id: plan.id.clone(),
@@ -546,6 +585,7 @@ mod tests {
             env_file: None,
             environment: Default::default(),
             linux_socket: None,
+            exact_brand: false,
         }
     }
     #[test]
@@ -568,5 +608,59 @@ mod tests {
         let b = plan(&other, dir.path()).unwrap();
         assert_ne!(a.id, b.id);
         assert_ne!(a.marker, b.marker);
+    }
+
+    #[test]
+    fn legacy_session_helper_matches_pre_debrand_runner_id_plist() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy_runner = dir
+            .path()
+            .join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]);
+        let pre_debrand_id = format!(
+            "{}1000",
+            zxcz_core::legacy_compat::LEGACY_RUNNER_UNIT_PREFIX
+        );
+        let expected_digest = format!(
+            "{:x}",
+            Sha256::digest(format!("{pre_debrand_id}:environment-id").as_bytes())
+        );
+        let expected_id = format!(
+            "{}{}",
+            zxcz_core::legacy_compat::LEGACY_COMPUTER_HELPER_ID_PREFIX,
+            &expected_digest[..16]
+        );
+        let expected_marker = format!(
+            "{}{}",
+            zxcz_core::legacy_compat::LEGACY_COMPUTER_HELPER_MARKER_PREFIX,
+            &expected_digest[..32]
+        );
+        let expected_rel = PathBuf::from("Library/LaunchAgents").join(format!(
+            "{}{}.plist",
+            zxcz_core::legacy_compat::LEGACY_MACOS_LABEL_PREFIX,
+            expected_id
+        ));
+
+        let mut from_legacy_id = spec(dir.path());
+        from_legacy_id.id = pre_debrand_id;
+        from_legacy_id.program = legacy_runner.clone();
+
+        let mut from_canonical_id = spec(dir.path());
+        from_canonical_id.id = "zxcz-runner-1000".into();
+        from_canonical_id.program = legacy_runner;
+
+        let plan_legacy = plan(&from_legacy_id, dir.path()).unwrap();
+        let plan_canonical = plan(&from_canonical_id, dir.path()).unwrap();
+
+        assert_eq!(plan_legacy.id, expected_id);
+        assert_eq!(plan_canonical.id, expected_id);
+        assert_eq!(plan_legacy.marker, expected_marker);
+        assert_eq!(plan_canonical.marker, expected_marker);
+        assert_eq!(helper_plist_rel_path(&plan_legacy), expected_rel);
+        assert_eq!(helper_plist_rel_path(&plan_canonical), expected_rel);
+        let xml_legacy = render_helper_plist(&plan_legacy).unwrap();
+        let xml_canonical = render_helper_plist(&plan_canonical).unwrap();
+        assert_eq!(xml_legacy, xml_canonical);
+        assert!(xml_legacy.contains(&expected_marker));
+        assert!(xml_legacy.contains(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[2]));
     }
 }

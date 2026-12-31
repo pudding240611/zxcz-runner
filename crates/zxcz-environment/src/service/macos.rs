@@ -100,6 +100,9 @@ fn existing_label_for_control(spec: &ServiceSpec) -> Result<String, ServiceError
     if super::is_legacy_service_spec(spec) {
         return Ok(legacy_label(spec));
     }
+    if spec.exact_brand {
+        return Ok(label(spec));
+    }
     let dir = plist_dir(spec)?;
     let canonical = label(spec);
     if dir.join(format!("{canonical}.plist")).exists() {
@@ -110,60 +113,6 @@ fn existing_label_for_control(spec: &ServiceSpec) -> Result<String, ServiceError
         return Ok(legacy);
     }
     Ok(canonical)
-}
-
-pub(super) fn inspect_exact_brand(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
-    let is_legacy = super::is_legacy_service_spec(spec);
-    let active_label = if is_legacy {
-        legacy_label(spec)
-    } else {
-        label(spec)
-    };
-    let path = plist_dir(spec)?.join(format!("{active_label}.plist"));
-    let expected = render_plist_with_label(spec, &active_label, is_legacy)?;
-    let disk = match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
-            Some(fs::read_to_string(&path).map_err(|_| {
-                ServiceError::new(
-                    ServiceErrorCode::OwnershipUnknown,
-                    "cannot read existing launchd plist",
-                )
-            })?)
-        }
-        Ok(_) => {
-            return Ok(ServiceStatus {
-                id: active_label,
-                ownership: Ownership::Foreign,
-                installed: true,
-                enabled: None,
-                running: None,
-                detail: Some("launchd plist is not a regular file".into()),
-            });
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => {
-            return Err(ServiceError::new(
-                ServiceErrorCode::OwnershipUnknown,
-                "cannot inspect launchd plist",
-            ));
-        }
-    };
-    if disk.is_none() {
-        return Ok(ServiceStatus::absent(&active_label));
-    }
-    let ownership = if disk.as_deref() == Some(expected.as_str()) {
-        Ownership::Owned
-    } else {
-        Ownership::Foreign
-    };
-    Ok(ServiceStatus {
-        id: active_label,
-        ownership,
-        installed: true,
-        enabled: Some(true),
-        running: Some(false),
-        detail: None,
-    })
 }
 fn domain(spec: &ServiceSpec) -> Result<String, ServiceError> {
     if spec.scope == ServiceScope::User {

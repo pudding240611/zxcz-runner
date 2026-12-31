@@ -146,6 +146,9 @@ fn active_service_id(spec: &ServiceSpec) -> (String, bool) {
     if super::is_legacy_service_spec(spec) {
         return (legacy_service_id(&spec.id), true);
     }
+    if spec.exact_brand {
+        return (spec.id.clone(), false);
+    }
     let Ok(dir) = unit_dir_for_spec(spec) else {
         return (spec.id.clone(), false);
     };
@@ -162,6 +165,9 @@ fn active_socket_id(spec: &ServiceSpec) -> (String, bool) {
     if super::is_legacy_service_spec(spec) {
         return (legacy_service_id(&spec.id), true);
     }
+    if spec.exact_brand {
+        return (spec.id.clone(), false);
+    }
     let dir = system_unit_dir();
     if std::fs::symlink_metadata(dir.join(format!("{}.socket", spec.id))).is_ok() {
         return (spec.id.clone(), false);
@@ -172,22 +178,6 @@ fn active_socket_id(spec: &ServiceSpec) -> (String, bool) {
         return (legacy, true);
     }
     (spec.id.clone(), false)
-}
-
-pub(super) fn inspect_exact_brand(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
-    if super::is_legacy_service_spec(spec) {
-        return inspect(spec);
-    }
-    let dir = unit_dir_for_spec(spec)?;
-    let unit_n = format!("{}.service", spec.id);
-    let unit_p = dir.join(&unit_n);
-    let has_service = std::fs::symlink_metadata(&unit_p).is_ok();
-    let has_socket = spec.linux_socket.is_some()
-        && std::fs::symlink_metadata(system_unit_dir().join(format!("{}.socket", spec.id))).is_ok();
-    if !has_service && !has_socket {
-        return Ok(ServiceStatus::absent(&unit_n));
-    }
-    inspect(spec)
 }
 pub(super) fn unit_name(spec: &ServiceSpec) -> String {
     format!("{}.service", active_service_id(spec).0)
@@ -637,18 +627,50 @@ pub(super) fn start(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
 }
 
 pub(super) fn stop(spec: &ServiceSpec) -> Result<ServiceStatus, ServiceError> {
+    if spec.linux_socket.is_some() {
+        let candidates = [
+            (socket_name(spec), socket_path(spec), render_socket(spec)?),
+            (unit_name(spec), unit_path(spec)?, render_unit(spec)?),
+        ];
+        let mut owned_names = Vec::new();
+        for (name, path, body) in candidates {
+            let observed = unit_status(spec, &path, &name, &body)?;
+            match observed.ownership {
+                Ownership::Absent => continue,
+                Ownership::Owned => owned_names.push(name),
+                Ownership::Foreign => {
+                    return Err(ServiceError::new(
+                        ServiceErrorCode::ForeignService,
+                        "refusing to stop foreign service unit",
+                    ));
+                }
+                Ownership::Unknown => {
+                    return Err(ServiceError::new(
+                        ServiceErrorCode::OwnershipUnknown,
+                        "cannot confirm ownership before stop",
+                    ));
+                }
+            }
+        }
+        if owned_names.is_empty() {
+            return inspect(spec);
+        }
+        for name in owned_names {
+            if let Err(error) = systemctl(spec, &["stop", &name]) {
+                return Err(ServiceError::new(
+                    ServiceErrorCode::OutcomeUnknown,
+                    format!("stop failed ({error}); inspect before retrying"),
+                ));
+            }
+        }
+        return inspect(spec);
+    }
     let status = inspect(spec)?;
     check_owned(&status)?;
-    if status.running == Some(false) && spec.linux_socket.is_none() {
+    if status.running == Some(false) {
         return Ok(status);
     }
-    let result = if spec.linux_socket.is_some() {
-        systemctl(spec, &["stop", &socket_name(spec)])
-            .and_then(|_| systemctl(spec, &["stop", &unit_name(spec)]))
-    } else {
-        systemctl(spec, &["stop", &unit_name(spec)])
-    };
-    if let Err(error) = result {
+    if let Err(error) = systemctl(spec, &["stop", &unit_name(spec)]) {
         return Err(ServiceError::new(
             ServiceErrorCode::OutcomeUnknown,
             format!("stop failed ({error}); inspect before retrying"),

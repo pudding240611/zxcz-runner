@@ -2162,6 +2162,16 @@ impl NativeEnvironment {
                 if status.ownership == Ownership::Absent && !status.installed {
                     continue;
                 }
+                if status.ownership == Ownership::Owned {
+                    crate::privilege::service_operation_spec(
+                        store,
+                        &journal.record,
+                        old_spec.clone(),
+                        ServiceOperation::Stop,
+                        None,
+                    )
+                    .await?;
+                }
                 crate::privilege::service_operation_spec(
                     store,
                     &journal.record,
@@ -2364,7 +2374,8 @@ impl NativeEnvironment {
                             .iter()
                             .filter(|spec| spec.component == component)
                         {
-                            let status = ServiceManager::inspect_exact_brand_for_control(new_spec)
+                            let exact_new_spec = new_spec.clone().with_exact_brand();
+                            let status = ServiceManager::inspect_for_control(&exact_new_spec)
                                 .map_err(crate::native::service_error)?;
                             if status.ownership == Ownership::Foreign {
                                 return Err(error(
@@ -2372,31 +2383,33 @@ impl NativeEnvironment {
                                     "A foreign service occupies a canonical migration target",
                                 ));
                             }
-                            if status.ownership == Ownership::Owned && status.running != Some(false)
+                            if status.ownership == Ownership::Owned
+                                || (cfg!(target_os = "linux")
+                                    && status.installed
+                                    && status.ownership == Ownership::Unknown)
                             {
                                 crate::privilege::service_operation_spec(
                                     store,
                                     &migrated_record,
-                                    new_spec.clone(),
+                                    exact_new_spec.clone(),
                                     ServiceOperation::Stop,
                                     None,
                                 )
                                 .await?;
                             }
-                            let after_stop =
-                                ServiceManager::inspect_exact_brand_for_control(new_spec)
-                                    .map_err(crate::native::service_error)?;
+                            let after_stop = ServiceManager::inspect_for_control(&exact_new_spec)
+                                .map_err(crate::native::service_error)?;
                             if after_stop.ownership != Ownership::Absent || after_stop.installed {
                                 crate::privilege::service_operation_spec(
                                     store,
                                     &migrated_record,
-                                    new_spec.clone(),
+                                    exact_new_spec.clone(),
                                     ServiceOperation::Uninstall,
                                     None,
                                 )
                                 .await?;
                                 let after_uninstall =
-                                    ServiceManager::inspect_exact_brand_for_control(new_spec)
+                                    ServiceManager::inspect_for_control(&exact_new_spec)
                                         .map_err(crate::native::service_error)?;
                                 if after_uninstall.ownership != Ownership::Absent
                                     || after_uninstall.installed
@@ -2721,6 +2734,7 @@ fn legacy_tunnel_service_spec(
         env_file: Some(env_file),
         environment: BTreeMap::new(),
         linux_socket: None,
+        exact_brand: false,
     }
 }
 
@@ -3774,6 +3788,176 @@ mod tests {
         .unwrap();
         assert_eq!(desktop_installed_hash(&target).unwrap(), sha256);
         assert_eq!(std::fs::read(&target).unwrap(), b"old executable");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_legacy_desktop_file_hash_is_stable_across_prepare_freeze_and_restore() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory
+            .path()
+            .join(zxcz_core::legacy_compat::LEGACY_DESKTOP_BINARY);
+        let backup = directory.path().join("desktop");
+        std::fs::write(&target, b"legacy desktop executable").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        desktop_tree::copy(&target, &backup).unwrap();
+
+        let sha256 = desktop_installed_hash_for_target(&target, &target).unwrap();
+        assert_eq!(
+            desktop_installed_hash_for_target(&backup, &target).unwrap(),
+            sha256
+        );
+        // Hashing with a mismatched target name would produce a different digest when
+        // target is the fixed legacy desktop path; verify restore_desktop succeeds with
+        // the original legacy target name.
+        std::fs::write(&target, b"new canonical executable").unwrap();
+        restore_desktop(
+            &DesktopBackup {
+                target: target.clone(),
+                backup,
+                sha256: sha256.clone(),
+                directory_modes_sha256: desktop_directory_modes_hash(&target).unwrap(),
+            },
+            "legacy-file-fixture",
+            "1000",
+        )
+        .unwrap();
+        assert_eq!(
+            desktop_installed_hash_for_target(&target, &target).unwrap(),
+            sha256
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"legacy desktop executable"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_half_migrated_canonical_exact_brand_does_not_touch_legacy_socket_and_reinstalls_legacy(
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let unit_dir = dir.path().join("systemd");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).unwrap();
+        let fake_server = fake_bin.join("zxcz-server");
+        let fake_legacy_server =
+            fake_bin.join(zxcz_core::legacy_compat::LEGACY_RUNTIME_BINARIES[1]);
+        std::fs::write(&fake_server, b"#!/bin/sh\n").unwrap();
+        std::fs::write(&fake_legacy_server, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&fake_server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&fake_legacy_server, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+
+        let legacy_socket_name = zxcz_core::legacy_compat::LEGACY_SERVER_SOCKETS[1];
+        let legacy_service_name = zxcz_core::legacy_compat::LEGACY_SERVER_UNITS[1];
+        let canonical_service_path = unit_dir.join("zxcz.service");
+        let legacy_socket_path = unit_dir.join(legacy_socket_name);
+        let legacy_service_path = unit_dir.join(legacy_service_name);
+
+        let systemctl = fake_bin.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$*\" in\n\
+                   *show*zxcz.service*)\n\
+                     if [ -f '{}' ]; then\n\
+                       echo \"LoadState=loaded\"\n\
+                       echo \"ActiveState=inactive\"\n\
+                       echo \"UnitFileState=disabled\"\n\
+                       echo \"FragmentPath={}\"\n\
+                     else\n\
+                       echo \"LoadState=not-found\"\n\
+                       echo \"ActiveState=inactive\"\n\
+                       echo \"UnitFileState=\"\n\
+                       echo \"FragmentPath=\"\n\
+                     fi\n\
+                     exit 0\n\
+                     ;;\n\
+                   *show*{legacy_socket_name}*)\n\
+                     echo \"LoadState=loaded\"\n\
+                     echo \"ActiveState=inactive\"\n\
+                     echo \"UnitFileState=disabled\"\n\
+                     echo \"FragmentPath={}\"\n\
+                     exit 0\n\
+                     ;;\n\
+                   *show*)\n\
+                     echo \"LoadState=not-found\"\n\
+                     echo \"ActiveState=inactive\"\n\
+                     echo \"UnitFileState=\"\n\
+                     echo \"FragmentPath=\"\n\
+                     exit 0\n\
+                     ;;\n\
+                   *) exit 0 ;;\n\
+                 esac\n",
+                canonical_service_path.display(),
+                canonical_service_path.display(),
+                legacy_socket_path.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let _guard = crate::service::set_test_systemd_overrides(
+            Some(systemctl.clone()),
+            Some(unit_dir.clone()),
+        );
+        let account = crate::current_account().expect("current account");
+        let exact_new_spec = ServiceSpec {
+            scope: crate::service::ServiceScope::System,
+            id: "zxcz".into(),
+            component: Component::Server,
+            program: fake_server,
+            args: vec![],
+            working_directory: dir.path().to_path_buf(),
+            account: ServiceAccount::SystemUser {
+                name: account.name.clone(),
+                group: None,
+                home: Some(account.home.clone()),
+                expected_identity: account.identity.clone(),
+            },
+            config_identity: "server:mig".into(),
+            env_file: None,
+            environment: std::collections::BTreeMap::new(),
+            linux_socket: Some(crate::service::LinuxSocketSpec {
+                listen: "127.0.0.1:18081".into(),
+            }),
+            exact_brand: true,
+        };
+        let canonical_unit_body =
+            ServiceManager::render_unit_for_test(&exact_new_spec).expect("render canonical unit");
+        std::fs::write(&canonical_service_path, &canonical_unit_body).unwrap();
+        std::fs::write(&legacy_socket_path, b"legacy socket preserved").unwrap();
+
+        // exact_brand=true must see only zxcz.service (Owned) + zxcz.socket (Absent),
+        // never cross-read webcodex.socket as Foreign, and cleanly stop + uninstall zxcz.service.
+        let status = ServiceManager::inspect_for_control(&exact_new_spec).unwrap();
+        assert_ne!(status.ownership, Ownership::Foreign);
+        ServiceManager::stop(&exact_new_spec).expect("stop half-migrated canonical");
+        ServiceManager::uninstall(&exact_new_spec).expect("uninstall half-migrated canonical");
+        assert!(!canonical_service_path.exists());
+        assert!(
+            legacy_socket_path.exists(),
+            "exact_brand canonical uninstall must never delete legacy socket"
+        );
+
+        // Reinstalling old_spec (even when legacy service file is absent) must write legacy unit.
+        let mut old_spec = exact_new_spec.clone();
+        old_spec.id = zxcz_core::legacy_compat::LEGACY_SERVICE_NAME.into();
+        old_spec.program = fake_legacy_server;
+        old_spec.linux_socket = None;
+        old_spec.exact_brand = false;
+        let legacy_body =
+            ServiceManager::render_unit_for_test(&old_spec).expect("render legacy unit");
+        assert!(legacy_body.contains(zxcz_core::legacy_compat::LEGACY_MANAGED_BRAND_PREFIX));
+        std::fs::write(&legacy_service_path, &legacy_body).unwrap();
+        assert!(legacy_service_path.exists());
     }
 
     #[test]

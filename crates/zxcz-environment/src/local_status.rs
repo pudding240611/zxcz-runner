@@ -258,6 +258,7 @@ mod tests {
             env_file: None,
             environment: Default::default(),
             linux_socket: None,
+            exact_brand: false,
         }
     }
 

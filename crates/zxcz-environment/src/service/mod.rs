@@ -75,6 +75,15 @@ pub struct ServiceSpec {
     /// native profile; Windows-specific environment injection is unsupported.
     pub environment: BTreeMap<String, String>,
     pub linux_socket: Option<LinuxSocketSpec>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact_brand: bool,
+}
+
+impl ServiceSpec {
+    pub fn with_exact_brand(mut self) -> Self {
+        self.exact_brand = true;
+        self
+    }
 }
 
 impl fmt::Debug for ServiceSpec {
@@ -257,22 +266,9 @@ impl ServiceManager {
         Self::inspect(spec)
     }
 
-    pub(crate) fn inspect_exact_brand_for_control(
-        spec: &ServiceSpec,
-    ) -> Result<ServiceStatus, ServiceError> {
-        validate_spec(spec)?;
-        #[cfg(target_os = "linux")]
-        {
-            linux::inspect_exact_brand(spec)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            macos::inspect_exact_brand(spec)
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            Self::inspect_for_control(spec)
-        }
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn render_unit_for_test(spec: &ServiceSpec) -> Result<String, ServiceError> {
+        linux::render_unit(spec)
     }
 
     /// Observe the owner and its live action PID.
@@ -818,6 +814,7 @@ mod tests {
             env_file: None,
             environment: BTreeMap::new(),
             linux_socket: None,
+            exact_brand: false,
         }
     }
 }

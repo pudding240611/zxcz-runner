@@ -23,13 +23,6 @@ const DROP_REAP_TIMEOUT: Duration = Duration::from_millis(200);
 /// (`.read()`), preventing intra-process reap/signal races.
 static REAP_SIGNAL_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
-#[cfg(all(test, target_os = "linux"))]
-type TryTreeExitProbeHook = Box<dyn FnOnce() + Send>;
-
-#[cfg(all(test, target_os = "linux"))]
-static TRY_TREE_EXIT_PROBE_HOOK: std::sync::Mutex<Option<TryTreeExitProbeHook>> =
-    std::sync::Mutex::new(None);
-
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 enum ChildPidfdMessage {
@@ -64,6 +57,8 @@ pub struct ManagedChild {
     pidfd: Option<std::os::fd::OwnedFd>,
     #[cfg(target_os = "linux")]
     leader_start_ticks: Option<u64>,
+    #[cfg(test)]
+    after_ownership_precheck_hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl std::fmt::Debug for ManagedChild {
@@ -111,9 +106,15 @@ impl ManagedChild {
         let cgroup: Option<crate::LinuxCgroupV2> = None;
 
         #[cfg(target_os = "linux")]
+        let exclusive_reap = options.exclusive_reap && !sigchld_auto_reaps_children();
+        #[cfg(not(target_os = "linux"))]
+        let exclusive_reap = options.exclusive_reap;
+
+        #[cfg(target_os = "linux")]
         let pre_exec_consumed = std::sync::Arc::new(AtomicBool::new(false));
         #[cfg(target_os = "linux")]
-        let needs_pre_exec = cgroup.is_some()
+        let needs_pre_exec = !exclusive_reap
+            || cgroup.is_some()
             || options.linux_namespace.is_some()
             || options.linux_landlock.is_some()
             || seccomp.is_some();
@@ -191,7 +192,6 @@ impl ManagedChild {
                 });
             }
         }
-        let exclusive_reap = options.exclusive_reap;
         #[cfg(not(target_os = "linux"))]
         let _ = options;
         #[cfg(target_os = "linux")]
@@ -206,8 +206,12 @@ impl ManagedChild {
             let pgid = child.id();
             let leader_start_ticks =
                 read_proc_stat_pgrp_and_starttime(pgid).map(|(_, start)| start);
-            let (pidfd, fenced) =
-                receive_and_verify_pidfd(parent_sock.as_ref(), pgid, leader_start_ticks);
+            let (pidfd, fenced) = receive_and_verify_pidfd(
+                parent_sock.as_ref(),
+                pgid,
+                leader_start_ticks,
+                exclusive_reap,
+            );
             (
                 child,
                 pgid,
@@ -253,6 +257,8 @@ impl ManagedChild {
             pidfd,
             #[cfg(target_os = "linux")]
             leader_start_ticks,
+            #[cfg(test)]
+            after_ownership_precheck_hook: std::sync::Mutex::new(None),
         })
     }
 
@@ -288,8 +294,46 @@ impl ManagedChild {
     }
 
     /// Mutably borrow the underlying [`Child`].
+    ///
+    /// In the default exclusive-reap mode (`SpawnOptions::with_exclusive_reap(true)`),
+    /// callers may use `child_mut()` only to access `stdin`/`stdout`/`stderr` pipes
+    /// and must never invoke `Child::wait`, `Child::try_wait`, or external `waitpid`
+    /// directly. If external reapers may run in the same process, spawn with
+    /// `SpawnOptions::new().with_exclusive_reap(false)`.
     pub fn child_mut(&mut self) -> &mut Child {
         &mut self.child
+    }
+
+    #[cfg(test)]
+    fn set_after_ownership_precheck_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .after_ownership_precheck_hook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(hook));
+    }
+
+    fn reap_try_wait_locked(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.pgid_signal_fenced.store(true, Ordering::Release);
+        let _write_guard = REAP_SIGNAL_LOCK
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let status = self.child.try_wait()?;
+        if let Some(s) = status {
+            self.leader_status = Some(s);
+            self.leader_reaped = true;
+        }
+        Ok(status)
+    }
+
+    fn reap_blocking_wait_after_exit_locked(&mut self) -> io::Result<ExitStatus> {
+        self.pgid_signal_fenced.store(true, Ordering::Release);
+        let _write_guard = REAP_SIGNAL_LOCK
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let status = self.child.wait()?;
+        self.leader_status = Some(status);
+        self.leader_reaped = true;
+        Ok(status)
     }
 
     /// Wait only for the direct child.
@@ -345,10 +389,7 @@ impl ManagedChild {
                         // never signal a recycled PGID, without claiming the
                         // whole tree is confirmed drained.
                         self.pgid_signal_fenced.store(true, Ordering::Release);
-                        let status = self.child.wait()?;
-                        self.leader_status = Some(status);
-                        self.leader_reaped = true;
-                        return Ok(status);
+                        return self.reap_blocking_wait_after_exit_locked();
                     }
                     Err(err) => return Err(err),
                 },
@@ -403,12 +444,7 @@ impl ManagedChild {
                     }
                     Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {
                         self.pgid_signal_fenced.store(true, Ordering::Release);
-                        let status = self.child.try_wait()?;
-                        if let Some(s) = status {
-                            self.leader_status = Some(s);
-                            self.leader_reaped = true;
-                        }
-                        return Ok(status);
+                        return self.reap_try_wait_locked();
                     }
                     Err(err) => return Err(err),
                 }
@@ -429,14 +465,7 @@ impl ManagedChild {
         if self.leader_reaped {
             return Ok(self.leader_status);
         }
-        match self.child.try_wait()? {
-            Some(status) => {
-                self.leader_status = Some(status);
-                self.leader_reaped = true;
-                Ok(Some(status))
-            }
-            None => Ok(None),
-        }
+        self.reap_try_wait_locked()
     }
 
     /// Forcefully terminate the entire owned process tree.
@@ -514,16 +543,7 @@ impl ManagedChild {
         if self.tree_exited.load(Ordering::Acquire) {
             return Ok(());
         }
-        let cgroup_err = match self.cgroup.as_ref() {
-            Some(cg) => match cg.kill_all() {
-                Ok(()) => {
-                    self.pgid_signal_fenced.store(true, Ordering::Release);
-                    None
-                }
-                Err(err) => Some(err),
-            },
-            None => None,
-        };
+        let cgroup_err = self.cgroup.as_ref().and_then(|cg| cg.kill_all().err());
         let pgid_res = {
             let _read_guard = REAP_SIGNAL_LOCK
                 .read()
@@ -600,7 +620,20 @@ impl ManagedChild {
             let pgid_exited = if !self.confirm_or_fence_pgid_ownership() {
                 true
             } else {
-                !group_has_live_members(self.pgid)
+                #[cfg(test)]
+                if let Some(hook) = self
+                    .after_ownership_precheck_hook
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                {
+                    hook();
+                }
+                let group_exited = !group_has_live_members(self.pgid);
+                if !self.confirm_or_fence_pgid_ownership() {
+                    return Ok(false);
+                }
+                group_exited
             };
             let exited = cgroup_exited && pgid_exited;
             if exited {
@@ -614,8 +647,9 @@ impl ManagedChild {
             // been recycled by the kernel; do not probe an unowned PGID.
             return Ok(false);
         }
-        #[cfg(all(test, target_os = "linux"))]
-        if let Some(hook) = TRY_TREE_EXIT_PROBE_HOOK
+        #[cfg(test)]
+        if let Some(hook) = self
+            .after_ownership_precheck_hook
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
@@ -741,12 +775,11 @@ impl Drop for ManagedChild {
         // Atomically fence `pgid_signal_fenced` before reaping the direct
         // child so no later path can ever signal a recycled PGID.
         {
+            let _ = self.cgroup.as_ref().map(|cg| cg.kill_all());
             let _read_guard = REAP_SIGNAL_LOCK
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if self.cgroup.as_ref().is_some_and(|cg| cg.kill_all().is_ok()) {
-                self.pgid_signal_fenced.store(true, Ordering::Release);
-            } else if self.confirm_or_fence_pgid_ownership() {
+            if self.confirm_or_fence_pgid_ownership() {
                 let _ = signal_group(self.pgid, libc::SIGKILL);
                 self.pgid_signal_fenced.store(true, Ordering::Release);
             } else {
@@ -761,11 +794,8 @@ impl Drop for ManagedChild {
         }
         #[cfg(target_os = "macos")]
         if self.tree_exited.load(Ordering::Acquire) {
-            match self.child.try_wait() {
-                Ok(Some(_)) => {
-                    self.leader_reaped = true;
-                    return;
-                }
+            match self.reap_try_wait_locked() {
+                Ok(Some(_)) => return,
                 Err(_) => return,
                 Ok(None) if defer_darwin_direct_child_reap(self.child.id()) => return,
                 Ok(None) => {}
@@ -775,12 +805,8 @@ impl Drop for ManagedChild {
             return;
         };
         loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => {
-                    self.leader_reaped = true;
-                    return;
-                }
-                Err(_) => return,
+            match self.reap_try_wait_locked() {
+                Ok(Some(_)) | Err(_) => return,
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(TREE_POLL),
                 Ok(None) => return,
             }
@@ -1546,12 +1572,14 @@ fn receive_and_verify_pidfd(
     parent_sock: Option<&std::os::fd::OwnedFd>,
     pgid: u32,
     leader_start_ticks: Option<u64>,
+    exclusive_reap: bool,
 ) -> (Option<std::os::fd::OwnedFd>, bool) {
     use std::os::fd::AsRawFd;
 
     let auto_reap = sigchld_auto_reaps_children();
     let verify_fallback_ownership = || {
-        !auto_reap
+        exclusive_reap
+            && !auto_reap
             && waitid_peek_leader(pgid, false).is_ok()
             && read_proc_stat_pgrp_and_starttime(pgid).is_some_and(|(pgrp, start)| {
                 pgrp == pgid && leader_start_ticks.is_some_and(|expected| start == expected)
@@ -1562,14 +1590,20 @@ fn receive_and_verify_pidfd(
         .unwrap_or(ChildPidfdMessage::None);
     match received {
         ChildPidfdMessage::Fd(fd) => match send_signal_raw_pidfd(fd.as_raw_fd(), 0) {
-            PidfdSignalOutcome::Delivered => match waitid_peek_pidfd(fd.as_raw_fd()) {
-                PidfdWaitProbe::Owned => (Some(fd), auto_reap),
-                PidfdWaitProbe::Unsupported => (None, !verify_fallback_ownership()),
-                PidfdWaitProbe::NotChild => (None, true),
-            },
+            PidfdSignalOutcome::Delivered => {
+                if !exclusive_reap {
+                    return (Some(fd), true);
+                }
+                match waitid_peek_pidfd(fd.as_raw_fd()) {
+                    PidfdWaitProbe::Owned => (Some(fd), auto_reap),
+                    PidfdWaitProbe::Unsupported => (None, !verify_fallback_ownership()),
+                    PidfdWaitProbe::NotChild => (None, true),
+                }
+            }
             PidfdSignalOutcome::Fallback
             | PidfdSignalOutcome::Error(libc::EPERM | libc::EACCES) => {
-                let owned = !auto_reap
+                let owned = exclusive_reap
+                    && !auto_reap
                     && match waitid_peek_pidfd(fd.as_raw_fd()) {
                         PidfdWaitProbe::Owned => true,
                         PidfdWaitProbe::Unsupported => verify_fallback_ownership(),
@@ -1883,13 +1917,11 @@ mod linux_pidfd_tests {
             .stderr(std::process::Stdio::null());
         let mut child = ManagedChild::spawn(&mut cmd).expect("spawn short child");
         let pid = child.id() as libc::pid_t;
-        *TRY_TREE_EXIT_PROBE_HOOK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(move || {
+        child.set_after_ownership_precheck_hook(move || {
             let mut status: libc::c_int = 0;
             let rc = unsafe { libc::waitpid(pid, &mut status, 0) };
             assert_eq!(rc, pid);
-        }));
+        });
 
         let exited = child.try_tree_exit().expect("try_tree_exit");
         assert!(

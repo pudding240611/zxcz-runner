@@ -91,7 +91,14 @@ impl ManagedChild {
         #[cfg(target_os = "linux")]
         let pre_exec_consumed = std::sync::Arc::new(AtomicBool::new(false));
         #[cfg(target_os = "linux")]
-        if cgroup.is_some()
+        let pidfd_pair = try_create_pidfd_socketpair();
+        #[cfg(target_os = "linux")]
+        let pidfd_child_raw_fd = pidfd_pair
+            .as_ref()
+            .map(|(_, child_sock)| std::os::fd::AsRawFd::as_raw_fd(child_sock));
+        #[cfg(target_os = "linux")]
+        if pidfd_child_raw_fd.is_some()
+            || cgroup.is_some()
             || options.linux_namespace.is_some()
             || options.linux_landlock.is_some()
             || seccomp.is_some()
@@ -106,6 +113,12 @@ impl ManagedChild {
                     // per-spawn cgroup/sandbox bindings can never fire twice.
                     if consumed_in_child.swap(true, Ordering::AcqRel) {
                         return Err(io::Error::from_raw_os_error(libc::EINVAL));
+                    }
+                    // 0. Atomically open a pidfd for ourselves (`getpid()`)
+                    //    before exec and pass it to the parent via SCM_RIGHTS.
+                    //    Zero heap allocation; graceful no-op on ENOSYS.
+                    if let Some(sock_fd) = pidfd_child_raw_fd {
+                        send_self_pidfd_in_child(sock_fd);
                     }
                     // 1. Move child into the ephemeral cgroups v2 leaf BEFORE
                     //    `unshare(CLONE_NEWUSER)` and BEFORE `exec()`.
@@ -156,15 +169,16 @@ impl ManagedChild {
         let _ = options;
         #[cfg(target_os = "linux")]
         let (child, pgid, pidfd, pgid_signal_fenced) = {
-            let _spawn_guard = PIDFD_SPAWN_LOCK
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let spawn_result = command.spawn();
             pre_exec_consumed.store(true, Ordering::Release);
+            let parent_sock = pidfd_pair.map(|(parent_sock, child_sock)| {
+                drop(child_sock);
+                parent_sock
+            });
             let child = spawn_result?;
             let pgid = child.id();
-            let (pidfd, leader_lost_echild) = try_open_verified_pidfd(pgid);
-            (child, pgid, pidfd, leader_lost_echild)
+            let (pidfd, pgid_signal_fenced) = receive_and_verify_pidfd(parent_sock.as_ref(), pgid);
+            (child, pgid, pidfd, pgid_signal_fenced)
         };
         #[cfg(not(target_os = "linux"))]
         let (child, pgid, pgid_signal_fenced) = {
@@ -1060,12 +1074,6 @@ enum PidfdSignalOutcome {
     Error(i32),
 }
 
-/// Process-local lock serializing Linux `command.spawn()` + `pidfd_open()` +
-/// `waitid_peek_leader()` so no sibling thread can spawn a new child reusing
-/// the same PID within the microsecond window between `spawn()` and verification.
-#[cfg(target_os = "linux")]
-static PIDFD_SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[cfg(target_os = "linux")]
 fn should_retain_pidfd_after_probe(outcome: &PidfdSignalOutcome) -> bool {
     *outcome == PidfdSignalOutcome::Delivered
@@ -1094,46 +1102,144 @@ fn send_signal_raw_pidfd(fd: std::os::fd::RawFd, signal: i32) -> PidfdSignalOutc
     }
 }
 
-/// Open a Linux `pidfd` for `pid` and verify both:
-/// 1. `waitid_peek_leader(pid, false)` does NOT fail with `ECHILD` (proving the
-///    direct child was not externally reaped and PID-reused before `pidfd_open`).
-/// 2. `pidfd_send_signal(fd, 0)` succeeds (proving seccomp/kernel permits
-///    `pidfd_send_signal`; otherwise gracefully degrade to `None`).
-///
-/// Returns `(pidfd, leader_lost_echild)`.
 #[cfg(target_os = "linux")]
-fn try_open_verified_pidfd(pid: u32) -> (Option<std::os::fd::OwnedFd>, bool) {
-    use std::os::fd::{AsRawFd, FromRawFd};
+fn try_create_pidfd_socketpair() -> Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::FromRawFd;
 
-    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
-        return (None, false);
+    let mut fds = [-1 as libc::c_int; 2];
+    // SAFETY: `fds` is a valid 2-element array; `SOCK_CLOEXEC` ensures neither
+    // socket leaks across `exec()`.
+    let rc = unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
+            0,
+            fds.as_mut_ptr(),
+        )
     };
-    // SAFETY: `SYS_pidfd_open` with flags=0 opens a close-on-exec file
-    // descriptor referring to `pid` on Linux >= 5.3. Returns -1 with ENOSYS on
-    // older kernels, in which case we gracefully fall back to `None`.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0 as libc::c_uint) };
-    if fd < 0 {
-        return (None, false);
+    if rc != 0 {
+        return None;
     }
-    // SAFETY: `fd` is a newly created, owned file descriptor from the kernel.
-    let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as libc::c_int) };
+    // SAFETY: Both descriptors were freshly created by `socketpair`.
+    unsafe {
+        Some((
+            std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+            std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+        ))
+    }
+}
 
-    // Verify the direct child is still our unreaped child (live or zombie).
-    // If `ECHILD`, an external reaper consumed it before `pidfd_open`; discard
-    // the pidfd and fence `-pgid` signaling immediately.
-    if let Err(err) = waitid_peek_leader(pid, false) {
-        if err.raw_os_error() == Some(libc::ECHILD) {
-            return (None, true);
+/// Async-signal-safe, zero-allocation helper executed in the child's `pre_exec`
+/// hook. Opens a pidfd for `getpid()` and sends it to the parent over `sock_fd`
+/// via `SCM_RIGHTS`. Failures (e.g. `ENOSYS` on kernels < 5.3) are ignored so
+/// the child continues normally and the parent gracefully falls back.
+#[cfg(target_os = "linux")]
+unsafe fn send_self_pidfd_in_child(sock_fd: libc::c_int) {
+    let pfd = libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0 as libc::c_uint);
+    if pfd < 0 {
+        return;
+    }
+    let pfd_int = pfd as libc::c_int;
+    let mut byte = [1u8; 1];
+    let mut iov = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    let cmsg_space = libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as u32) as usize;
+    let mut cmsg_buf = [0u64; 8];
+    if cmsg_space <= std::mem::size_of_val(&cmsg_buf) {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+        msg.msg_controllen = cmsg_space as _;
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        if !cmsg.is_null() {
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as u32) as _;
+            std::ptr::copy_nonoverlapping(
+                (&pfd_int as *const libc::c_int).cast::<u8>(),
+                libc::CMSG_DATA(cmsg),
+                std::mem::size_of::<libc::c_int>(),
+            );
+            let _ = libc::sendmsg(sock_fd, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL);
         }
     }
+    let _ = libc::close(pfd_int);
+}
 
-    // Probe `pidfd_send_signal(fd, 0)` so environments that allow `pidfd_open`
-    // but block `pidfd_send_signal` (e.g. seccomp) cleanly degrade to `None`.
-    let probe = send_signal_raw_pidfd(owned.as_raw_fd(), 0);
-    if should_retain_pidfd_after_probe(&probe) {
-        (Some(owned), false)
-    } else {
-        (None, false)
+#[cfg(target_os = "linux")]
+fn recv_pidfd_from_parent_sock(sock_fd: libc::c_int) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+
+    let mut byte = [0u8; 1];
+    let mut iov = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    let mut cmsg_buf = [0u64; 8];
+    // SAFETY: Stack buffers are properly aligned and sized for one `c_int` fd.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+        msg.msg_controllen = std::mem::size_of_val(&cmsg_buf) as _;
+        let n = libc::recvmsg(
+            sock_fd,
+            &mut msg,
+            libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC,
+        );
+        if n <= 0 {
+            return None;
+        }
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let mut fd: libc::c_int = -1;
+                std::ptr::copy_nonoverlapping(
+                    libc::CMSG_DATA(cmsg),
+                    (&mut fd as *mut libc::c_int).cast::<u8>(),
+                    std::mem::size_of::<libc::c_int>(),
+                );
+                if fd >= 0 {
+                    return Some(std::os::fd::OwnedFd::from_raw_fd(fd));
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    None
+}
+
+/// Receive the atomically opened child `pidfd` from `parent_sock`, probe
+/// `pidfd_send_signal(fd, 0)` capability, and verify direct-child ownership via
+/// `waitid_peek_leader` so any external reap immediately fences `-pgid`.
+#[cfg(target_os = "linux")]
+fn receive_and_verify_pidfd(
+    parent_sock: Option<&std::os::fd::OwnedFd>,
+    pgid: u32,
+) -> (Option<std::os::fd::OwnedFd>, bool) {
+    use std::os::fd::AsRawFd;
+
+    let received = parent_sock.and_then(|sock| recv_pidfd_from_parent_sock(sock.as_raw_fd()));
+    match received {
+        Some(fd) => match send_signal_raw_pidfd(fd.as_raw_fd(), 0) {
+            PidfdSignalOutcome::Delivered => {
+                let fenced = waitid_peek_leader(pgid, false).is_err();
+                (Some(fd), fenced)
+            }
+            PidfdSignalOutcome::Exited => (None, true),
+            PidfdSignalOutcome::Fallback | PidfdSignalOutcome::Error(_) => {
+                let fenced = waitid_peek_leader(pgid, false).is_err();
+                (None, fenced)
+            }
+        },
+        None => {
+            let fenced = waitid_peek_leader(pgid, false).is_err();
+            (None, fenced)
+        }
     }
 }
 

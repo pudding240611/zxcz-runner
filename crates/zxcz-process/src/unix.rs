@@ -1175,6 +1175,12 @@ fn open_and_verify_post_spawn_pidfd(pgid: u32) -> (Option<std::os::fd::OwnedFd>,
     // SAFETY: `SYS_pidfd_open` opens a close-on-exec pidfd for `raw_pid`.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, raw_pid, 0 as libc::c_uint) };
     if fd < 0 {
+        let err = io::Error::last_os_error().raw_os_error();
+        if err == Some(libc::ENOSYS) {
+            let owned = waitid_peek_leader(pgid, false).is_ok()
+                && unsafe { libc::getpgid(raw_pid) } == raw_pid;
+            return (None, !owned);
+        }
         return (None, true);
     }
     // SAFETY: `fd` is a newly created, owned file descriptor from the kernel.
@@ -1189,9 +1195,18 @@ fn open_and_verify_post_spawn_pidfd(pgid: u32) -> (Option<std::os::fd::OwnedFd>,
                 (None, true)
             }
         }
-        PidfdSignalOutcome::Exited
-        | PidfdSignalOutcome::Fallback
-        | PidfdSignalOutcome::Error(_) => (None, true),
+        PidfdSignalOutcome::Error(libc::EPERM) => {
+            let owned = waitid_peek_pidfd(owned_fd.as_raw_fd())
+                && unsafe { libc::getpgid(raw_pid) } == raw_pid;
+            (None, !owned)
+        }
+        PidfdSignalOutcome::Fallback => {
+            let owned = (waitid_peek_pidfd(owned_fd.as_raw_fd())
+                || waitid_peek_leader(pgid, false).is_ok())
+                && unsafe { libc::getpgid(raw_pid) } == raw_pid;
+            (None, !owned)
+        }
+        PidfdSignalOutcome::Exited | PidfdSignalOutcome::Error(_) => (None, true),
     }
 }
 
@@ -1429,24 +1444,27 @@ mod linux_pidfd_tests {
 
     #[test]
     fn pidfd_open_and_send_signal_reap_child_without_pid_reuse_race() {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c")
-            .arg("sleep 30")
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let mut child = ManagedChild::spawn(&mut cmd).expect("spawn sleep child");
 
         if !child.has_pidfd() {
-            // Kernel < 5.3 or restricted container without pidfd_open: `-pgid`
-            // is fenced without cgroup/pidfd, so terminate_tree fails closed.
             assert_eq!(child.signal_leader_pidfd(0), PidfdSignalOutcome::Fallback);
-            assert_eq!(
-                child.terminate_tree().unwrap_err().kind(),
-                io::ErrorKind::PermissionDenied
-            );
-            let _ = child.child_mut().kill();
-            let _ = child.wait();
+            if !child.pgid_signal_fenced.load(Ordering::Acquire) {
+                child.terminate_tree().expect("pgid fallback");
+                assert!(child.wait_tree_exit(Duration::from_secs(5)).unwrap());
+                let _ = child.wait();
+            } else {
+                assert_eq!(
+                    child.terminate_tree().unwrap_err().kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+                let _ = child.child_mut().kill();
+                let _ = child.wait();
+            }
             return;
         }
 
@@ -1484,28 +1502,38 @@ mod linux_pidfd_tests {
         assert_eq!(&ready_buf, b"ready\n");
 
         // Unfenced PGID: request_terminate_tree sends a single SIGTERM via process group.
-        assert_eq!(
-            child
-                .request_terminate_tree()
-                .expect("request_terminate_tree"),
-            GracefulTermination::Requested
-        );
-        let status = child.wait().expect("wait sigterm counter");
-        assert!(status.success());
-        let mut rest = String::new();
-        std::io::Read::read_to_string(&mut stdout, &mut rest).expect("read count");
-        assert_eq!(
-            rest.trim(),
-            "count=1",
-            "request_terminate_tree must deliver exactly one SIGTERM to the leader"
-        );
+        if !child.pgid_signal_fenced.load(Ordering::Acquire) {
+            assert_eq!(
+                child
+                    .request_terminate_tree()
+                    .expect("request_terminate_tree"),
+                GracefulTermination::Requested
+            );
+            let status = child.wait().expect("wait sigterm counter");
+            assert!(status.success());
+            let mut rest = String::new();
+            std::io::Read::read_to_string(&mut stdout, &mut rest).expect("read count");
+            assert_eq!(
+                rest.trim(),
+                "count=1",
+                "request_terminate_tree must deliver exactly one SIGTERM to the leader"
+            );
+        } else {
+            assert_eq!(
+                child
+                    .request_terminate_tree()
+                    .expect("fenced request_terminate_tree"),
+                GracefulTermination::Unsupported
+            );
+            let _ = child.child_mut().kill();
+            let _ = child.wait();
+        }
 
         // Fenced PGID without cgroup: when leader is unreaped and pidfd is available,
         // request_terminate_tree delivers SIGTERM via pidfd and returns Requested
         // without marking tree_exited=true.
-        let mut cmd2 = Command::new("/bin/sh");
-        cmd2.arg("-c")
-            .arg("sleep 30")
+        let mut cmd2 = Command::new("sleep");
+        cmd2.arg("30")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -1558,9 +1586,8 @@ mod linux_pidfd_tests {
     #[test]
     fn terminate_tree_returns_error_when_fenced_without_cgroup_or_pidfd_and_is_idempotent_after_exit(
     ) {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c")
-            .arg("sleep 30")
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -1588,5 +1615,20 @@ mod linux_pidfd_tests {
         child
             .terminate_tree()
             .expect("terminate_tree after tree_exited=true must be idempotent Ok(())");
+    }
+
+    #[test]
+    fn pgid_fallback_terminates_when_pidfd_absent_and_unfenced() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = ManagedChild::spawn(&mut cmd).expect("spawn sleep child");
+        child.pidfd = None;
+        child.pgid_signal_fenced.store(false, Ordering::Release);
+        child.terminate_tree().expect("unfenced pgid fallback");
+        assert!(child.wait_tree_exit(Duration::from_secs(5)).unwrap());
+        let _ = child.wait();
     }
 }

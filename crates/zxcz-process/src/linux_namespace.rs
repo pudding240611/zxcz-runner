@@ -486,16 +486,23 @@ unsafe fn write_proc_file_raw(path: *const libc::c_char, data: &[u8]) -> Result<
 
 #[cfg(target_os = "linux")]
 #[inline]
-fn resolve_id_map_and_restore_dumpable(
-    map_result: Result<(), ChildNamespaceFailure>,
-    restore_dumpable_errno: Option<i32>,
+fn write_id_maps_with_dumpable_restored(
+    previous_dumpable: i32,
+    mut set_dumpable: impl FnMut(libc::c_ulong) -> Result<(), i32>,
+    write_maps: impl FnOnce() -> Result<(), ChildNamespaceFailure>,
 ) -> Result<(), ChildNamespaceFailure> {
-    if let Some(errno) = restore_dumpable_errno {
-        return Err(ChildNamespaceFailure {
-            code: ERR_RESTORE_DUMPABLE,
-            errno,
-        });
+    if previous_dumpable != 0 {
+        return write_maps();
     }
+    set_dumpable(1).map_err(|errno| ChildNamespaceFailure {
+        code: ERR_ENABLE_DUMPABLE,
+        errno,
+    })?;
+    let map_result = write_maps();
+    set_dumpable(0).map_err(|errno| ChildNamespaceFailure {
+        code: ERR_RESTORE_DUMPABLE,
+        errno,
+    })?;
     map_result
 }
 
@@ -547,64 +554,46 @@ pub(crate) unsafe fn apply_linux_namespace_in_child_with_cgroup_policy(
     if prev_dumpable < 0 {
         return Err(fail(ERR_GET_DUMPABLE));
     }
-    let temporarily_enabled_dumpable = prev_dumpable == 0;
-    if temporarily_enabled_dumpable
-        && libc::prctl(
-            libc::PR_SET_DUMPABLE,
-            1 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-        ) != 0
-    {
-        return Err(fail(ERR_ENABLE_DUMPABLE));
-    }
+    write_id_maps_with_dumpable_restored(
+        prev_dumpable,
+        |dumpable| {
+            let zero = 0 as libc::c_ulong;
+            if libc::prctl(libc::PR_SET_DUMPABLE, dumpable, zero, zero, zero) != 0 {
+                return Err(raw_errno());
+            }
+            Ok(())
+        },
+        || {
+            // Write /proc/self/setgroups = "deny" before writing gid_map (required for
+            // unprivileged user namespaces on Linux >= 3.19). Ignore ENOENT on older kernels.
+            let setgroups_path = b"/proc/self/setgroups\0".as_ptr().cast::<libc::c_char>();
+            match write_proc_file_raw(setgroups_path, b"deny") {
+                Ok(()) | Err(libc::ENOENT) => {}
+                Err(errno) => {
+                    return Err(ChildNamespaceFailure {
+                        code: ERR_SETGROUPS,
+                        errno,
+                    });
+                }
+            }
 
-    let map_result = (|| -> Result<(), ChildNamespaceFailure> {
-        // Write /proc/self/setgroups = "deny" before writing gid_map (required for
-        // unprivileged user namespaces on Linux >= 3.19). Ignore ENOENT on older kernels.
-        let setgroups_path = b"/proc/self/setgroups\0".as_ptr().cast::<libc::c_char>();
-        match write_proc_file_raw(setgroups_path, b"deny") {
-            Ok(()) | Err(libc::ENOENT) => {}
-            Err(errno) => {
+            let uid_map_path = b"/proc/self/uid_map\0".as_ptr().cast::<libc::c_char>();
+            if let Err(errno) = write_proc_file_raw(uid_map_path, &cfg.uid_map) {
                 return Err(ChildNamespaceFailure {
-                    code: ERR_SETGROUPS,
+                    code: ERR_ID_MAP_UID,
                     errno,
                 });
             }
-        }
-
-        let uid_map_path = b"/proc/self/uid_map\0".as_ptr().cast::<libc::c_char>();
-        if let Err(errno) = write_proc_file_raw(uid_map_path, &cfg.uid_map) {
-            return Err(ChildNamespaceFailure {
-                code: ERR_ID_MAP_UID,
-                errno,
-            });
-        }
-        let gid_map_path = b"/proc/self/gid_map\0".as_ptr().cast::<libc::c_char>();
-        if let Err(errno) = write_proc_file_raw(gid_map_path, &cfg.gid_map) {
-            return Err(ChildNamespaceFailure {
-                code: ERR_ID_MAP_GID,
-                errno,
-            });
-        }
-        Ok(())
-    })();
-
-    let restore_dumpable_errno = if temporarily_enabled_dumpable
-        && libc::prctl(
-            libc::PR_SET_DUMPABLE,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-        ) != 0
-    {
-        Some(raw_errno())
-    } else {
-        None
-    };
-    resolve_id_map_and_restore_dumpable(map_result, restore_dumpable_errno)?;
+            let gid_map_path = b"/proc/self/gid_map\0".as_ptr().cast::<libc::c_char>();
+            if let Err(errno) = write_proc_file_raw(gid_map_path, &cfg.gid_map) {
+                return Err(ChildNamespaceFailure {
+                    code: ERR_ID_MAP_GID,
+                    errno,
+                });
+            }
+            Ok(())
+        },
+    )?;
 
     // Writing uid_map/gid_map commits new credentials in the kernel, which
     // clears `pdeath_signal` (per google/nsjail, Apache-2.0). Re-arm
@@ -2083,27 +2072,74 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn restore_dumpable_failure_takes_priority_over_id_map_failure() {
-        let map_err = Err(ChildNamespaceFailure {
-            code: ERR_ID_MAP_UID,
-            errno: libc::EPERM,
+    fn id_map_window_restores_dumpable_and_prioritizes_restore_errors() {
+        use std::cell::Cell;
+
+        let map_error = Err(ChildNamespaceFailure {
+            code: ERR_ID_MAP_GID,
+            errno: libc::EINVAL,
         });
-        assert_eq!(
-            resolve_id_map_and_restore_dumpable(map_err, Some(libc::EINVAL)),
-            Err(ChildNamespaceFailure {
-                code: ERR_RESTORE_DUMPABLE,
-                errno: libc::EINVAL,
-            })
+        for map_result in [Ok(()), map_error] {
+            for restore_result in [Ok(()), Err(libc::EPERM)] {
+                let dumpable = Cell::new(0);
+                let restore_attempted = Cell::new(false);
+                let result = write_id_maps_with_dumpable_restored(
+                    0,
+                    |value| {
+                        if value == 0 {
+                            restore_attempted.set(true);
+                            restore_result?;
+                        }
+                        dumpable.set(value);
+                        Ok(())
+                    },
+                    || {
+                        assert_eq!(dumpable.get(), 1);
+                        map_result
+                    },
+                );
+                assert!(restore_attempted.get());
+                match restore_result {
+                    Ok(()) => {
+                        assert_eq!(dumpable.get(), 0);
+                        assert_eq!(result, map_result);
+                    }
+                    Err(errno) => assert_eq!(
+                        result,
+                        Err(ChildNamespaceFailure {
+                            code: ERR_RESTORE_DUMPABLE,
+                            errno,
+                        })
+                    ),
+                }
+            }
+        }
+
+        let error = write_id_maps_with_dumpable_restored(
+            0,
+            |value| {
+                assert_eq!(value, 1);
+                Err(libc::EPERM)
+            },
+            || panic!("must not write maps if enabling dumpable fails"),
         );
         assert_eq!(
-            resolve_id_map_and_restore_dumpable(Ok(()), Some(libc::EPERM)),
+            error,
             Err(ChildNamespaceFailure {
-                code: ERR_RESTORE_DUMPABLE,
+                code: ERR_ENABLE_DUMPABLE,
                 errno: libc::EPERM,
             })
         );
-        assert_eq!(resolve_id_map_and_restore_dumpable(map_err, None), map_err);
-        assert_eq!(resolve_id_map_and_restore_dumpable(Ok(()), None), Ok(()));
+        for prev_dumpable in [1, 2] {
+            assert_eq!(
+                write_id_maps_with_dumpable_restored(
+                    prev_dumpable,
+                    |_| panic!("must preserve nonzero dumpable state"),
+                    || map_error,
+                ),
+                map_error
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

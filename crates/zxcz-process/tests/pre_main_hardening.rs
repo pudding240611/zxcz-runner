@@ -11,6 +11,17 @@ fn main() {
         return;
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(stage_etc) = std::env::var_os("ZXCZ_HARDENING_PROBE_BASELINE") {
+        let cfg =
+            zxcz_process::LinuxNamespaceConfig::prepare(Some(std::path::Path::new(&stage_etc)))
+                .expect("prepare baseline LinuxNamespaceConfig");
+        if let Err(err) = zxcz_process::probe_linux_namespace_isolation_detailed(&cfg) {
+            println!("{}", err.diagnostic_summary());
+        }
+        return;
+    }
+
     std::env::set_var("LD_PRELOAD", "/nonexistent/preload.so");
     std::env::set_var("LD_LIBRARY_PATH", "/nonexistent/lib");
     std::env::set_var("LD_AUDIT", "/nonexistent/audit.so");
@@ -135,12 +146,33 @@ fn main() {
                     get_dumpable()
                 );
                 assert!(
-                    !(err.reason
-                        == zxcz_process::LinuxNamespaceUnavailableReason::IdMapUnavailable
-                        && err.raw_errno == Some(libc::EACCES)),
-                    "PR_SET_DUMPABLE=0 must not cause uid_map/gid_map EACCES(13): {}",
+                    !matches!(
+                        err.stage,
+                        "get_dumpable" | "enable_dumpable" | "restore_dumpable"
+                    ),
+                    "dumpable setup must succeed: {}",
                     err.diagnostic_summary()
                 );
+                if err.reason == zxcz_process::LinuxNamespaceUnavailableReason::IdMapUnavailable
+                    && err.raw_errno == Some(libc::EACCES)
+                {
+                    // An ordinary exec restores dumpability. Compare against
+                    // the same probe without pre_main_hardening to distinguish
+                    // a host policy denial from a dumpability regression.
+                    let baseline = std::process::Command::new(
+                        std::env::current_exe().expect("resolve current_exe"),
+                    )
+                    .env("ZXCZ_HARDENING_PROBE_BASELINE", &stage_etc)
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .expect("run baseline probe");
+                    assert!(baseline.status.success(), "baseline probe: {baseline:?}");
+                    assert_eq!(
+                        baseline.stdout,
+                        format!("{}\n", err.diagnostic_summary()).as_bytes(),
+                        "dumpable=0 introduced an ID-map permission failure"
+                    );
+                }
                 assert_eq!(
                     get_dumpable(),
                     0,

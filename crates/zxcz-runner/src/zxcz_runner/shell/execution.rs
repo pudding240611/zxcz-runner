@@ -1,6 +1,7 @@
 //! Child spawn, stdin ownership, deadline waits, and result classification.
 
 use super::*;
+use crate::zxcz_runner::output_fold::CommandLogRoot;
 
 /// Ramp subprocess exit polling quickly for short commands while keeping long-
 /// running commands at the original 50ms ceiling.
@@ -28,6 +29,7 @@ pub(super) fn execute_configured_command(
     start: Instant,
     spawn_error_prefix: &str,
     on_started: Option<&dyn Fn()>,
+    log_root: Option<&CommandLogRoot>,
 ) -> ShellCommandResult {
     execute_configured_command_impl(
         policy,
@@ -42,6 +44,7 @@ pub(super) fn execute_configured_command(
         None,
         false,
         None,
+        log_root,
     )
 }
 
@@ -72,6 +75,7 @@ pub(super) fn execute_configured_command_with_output(
         None,
         exact_utf8,
         deadline,
+        None,
     )
 }
 
@@ -89,6 +93,7 @@ fn execute_configured_command_impl(
     prefix: Option<super::drains::StdoutPrefixLimit>,
     exact_utf8: bool,
     deadline: Option<Instant>,
+    log_root: Option<&CommandLogRoot>,
 ) -> ShellCommandResult {
     // Preserve fractional phase budgets and count preparation against both the
     // local policy limit and the original multi-phase operation deadline.
@@ -222,18 +227,20 @@ fn execute_configured_command_impl(
         {
             let duration_ms = start.elapsed().as_millis() as u64;
             return match terminate_and_collect_pipes(child, drains) {
-                Ok((_status, stdout, stderr)) => {
+                Ok((_status, stdout, raw_stderr)) => {
                     let stdout_total_bytes = stdout.total_bytes;
-                    let stderr_total_bytes = stderr.total_bytes;
+                    let stderr_total_bytes = raw_stderr.total_bytes;
+                    let stop_note = "job stopped by request";
                     let (stdout, stdout_truncated) =
-                        stdout.normalize_with_truncation(policy.max_output_bytes);
-                    let (mut stderr, mut stderr_truncated) =
-                        stderr.normalize_with_truncation(policy.max_output_bytes);
-                    stderr_truncated |= append_bounded_text(
-                        &mut stderr,
-                        "job stopped by request",
+                        normalize_shell_tail(&stdout, policy.max_output_bytes, log_root, -1);
+                    let (mut stderr, mut stderr_truncated) = normalize_interrupted_stderr(
+                        &raw_stderr,
                         policy.max_output_bytes,
+                        log_root,
+                        stop_note,
                     );
+                    stderr_truncated |=
+                        append_bounded_text(&mut stderr, stop_note, policy.max_output_bytes);
                     ShellCommandResult::completed(CommandResult {
                         exit_code: Some(-1),
                         stdout: Some(stdout),
@@ -263,19 +270,28 @@ fn execute_configured_command_impl(
                 if Instant::now() >= deadline {
                     let duration_ms = start.elapsed().as_millis() as u64;
                     return match terminate_and_collect_pipes(child, drains) {
-                        Ok((_status, stdout, stderr)) => {
+                        Ok((_status, stdout, raw_stderr)) => {
                             let stdout_total_bytes = stdout.total_bytes;
-                            let stderr_total_bytes = stderr.total_bytes;
-                            let (stdout, stdout_truncated) =
-                                stdout.normalize_with_truncation(policy.max_output_bytes);
-                            let (mut stderr, mut stderr_truncated) =
-                                stderr.normalize_with_truncation(policy.max_output_bytes);
+                            let stderr_total_bytes = raw_stderr.total_bytes;
+                            let timeout_note = format!(
+                                "command timed out after {} seconds",
+                                deadline.saturating_duration_since(start).as_secs_f64()
+                            );
+                            let (stdout, stdout_truncated) = normalize_shell_tail(
+                                &stdout,
+                                policy.max_output_bytes,
+                                log_root,
+                                -1,
+                            );
+                            let (mut stderr, mut stderr_truncated) = normalize_interrupted_stderr(
+                                &raw_stderr,
+                                policy.max_output_bytes,
+                                log_root,
+                                &timeout_note,
+                            );
                             stderr_truncated |= append_bounded_text(
                                 &mut stderr,
-                                &format!(
-                                    "command timed out after {} seconds",
-                                    deadline.saturating_duration_since(start).as_secs_f64()
-                                ),
+                                &timeout_note,
                                 policy.max_output_bytes,
                             );
                             ShellCommandResult::timed_out(CommandResult {
@@ -385,10 +401,6 @@ fn execute_configured_command_impl(
             }
             let stdout_total_bytes = stdout.total_bytes;
             let stderr_total_bytes = stderr.total_bytes;
-            let (stdout, stdout_truncated) =
-                stdout.normalize_with_truncation(policy.max_output_bytes);
-            let (stderr, stderr_truncated) =
-                stderr.normalize_with_truncation(policy.max_output_bytes);
             // A search prefix limit is the native equivalent of successful
             // head/SIGPIPE termination. Cleanup failure still fails closed.
             let output_bounded =
@@ -396,12 +408,18 @@ fn execute_configured_command_impl(
             // rg can complete with a genuine search error while the drain is
             // reaching its cap. Do not turn that known failure into success.
             let output_bounded = output_bounded && status.code() != Some(2);
+            let final_exit_code = if output_bounded {
+                0
+            } else {
+                status.code().unwrap_or(-1)
+            };
+            let log_root = log_root.filter(|_| !output_bounded);
+            let (stdout, stdout_truncated) =
+                normalize_shell_tail(&stdout, policy.max_output_bytes, log_root, final_exit_code);
+            let (stderr, stderr_truncated) =
+                normalize_shell_tail(&stderr, policy.max_output_bytes, log_root, final_exit_code);
             ShellCommandResult::completed(CommandResult {
-                exit_code: Some(if output_bounded {
-                    0
-                } else {
-                    status.code().unwrap_or(-1)
-                }),
+                exit_code: Some(final_exit_code),
                 stdout: Some(stdout),
                 stderr: Some(if output_bounded {
                     String::new()
@@ -497,4 +515,29 @@ pub(super) fn spawned_output_failure(start: Instant, error: String) -> ShellComm
         duration_ms: Some(start.elapsed().as_millis() as u64),
         error: Some(error),
     })
+}
+
+fn normalize_shell_tail(
+    tail: &BoundedPipeTail,
+    max_bytes: usize,
+    log_root: Option<&CommandLogRoot>,
+    exit_code: i32,
+) -> (String, bool) {
+    match log_root {
+        Some(root) => tail.normalize_shell_output_with_truncation(max_bytes, root, Some(exit_code)),
+        None => tail.normalize_with_truncation(max_bytes),
+    }
+}
+
+fn normalize_interrupted_stderr(
+    tail: &BoundedPipeTail,
+    max_bytes: usize,
+    log_root: Option<&CommandLogRoot>,
+    note: &str,
+) -> (String, bool) {
+    let Some(root) = log_root else {
+        return tail.normalize_with_truncation(max_bytes);
+    };
+    let budget = max_bytes.saturating_sub(note.len() + 1);
+    normalize_shell_tail(tail, budget, Some(root), -1)
 }

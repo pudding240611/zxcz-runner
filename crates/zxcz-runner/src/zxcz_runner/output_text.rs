@@ -81,6 +81,109 @@ pub(crate) fn normalize_captured_output_text_with_truncation(
     )
 }
 
+/// Fold retained shell progress and spill only when a pointer fits alongside
+/// the retained diagnostics within the existing presentation budget.
+pub(crate) fn normalize_shell_output_text_with_folding(
+    bytes: &[u8],
+    raw_truncated: bool,
+    max_output_bytes: usize,
+    log_root: Option<&super::output_fold::CommandLogRoot>,
+    exit_code: Option<i32>,
+    log_limits: super::output_fold::CommandLogLimits,
+) -> (String, bool) {
+    use super::{host_privacy, output_fold};
+
+    let decoded = String::from_utf8_lossy(bytes);
+    let runtime_redaction = host_privacy::runtime_redaction_enabled();
+    let presented = if runtime_redaction {
+        std::borrow::Cow::Owned(host_privacy::redact_shell_capture(
+            &decoded,
+            raw_truncated,
+            false,
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(decoded.as_ref())
+    };
+    // An incomplete failed stream might begin inside a diagnostic block.
+    let fold = (!(raw_truncated && exit_code != Some(0)))
+        .then(|| output_fold::fold_command_output(&presented, exit_code));
+    let text = fold
+        .as_ref()
+        .map_or(presented.as_ref(), |fold| fold.text.as_str());
+    let marker_bytes = if raw_truncated {
+        truncation_marker(max_output_bytes).len()
+    } else {
+        0
+    };
+    let presentation_truncated = text.len() > max_output_bytes - marker_bytes;
+    let truncated = raw_truncated || presentation_truncated;
+    let mut body = bound_presented_text(text, max_output_bytes, raw_truncated);
+    let folded_lines = fold.as_ref().map_or(0, |fold| fold.folded_lines);
+
+    if folded_lines > 0 || truncated {
+        let total_lines = fold
+            .as_ref()
+            .map_or_else(|| text.lines().count(), |fold| fold.total_lines);
+        let remaining = max_output_bytes.saturating_sub(body.len());
+        let pointer_size =
+            output_fold::estimated_max_pointer_bytes(folded_lines, total_lines, raw_truncated);
+        // Keep a complete diagnostic in the response whenever it fits. If
+        // presentation already cuts it, keep the captured text recoverable.
+        const MIN_BODY_BYTES: usize = 32;
+        let reserve_pointer = presentation_truncated
+            && max_output_bytes.saturating_sub(pointer_size) >= MIN_BODY_BYTES;
+        let relative_path = log_root
+            .filter(|_| remaining >= pointer_size || reserve_pointer)
+            .and_then(|root| {
+                let redacted = host_privacy::redact_shell_capture(&decoded, raw_truncated, true);
+                root.spill(&redacted, log_limits).ok()
+            });
+        if reserve_pointer && relative_path.is_some() {
+            body = bound_presented_text(text, max_output_bytes - pointer_size, true);
+        }
+        if let Some(pointer) = output_fold::format_log_pointer(
+            folded_lines,
+            total_lines,
+            raw_truncated,
+            relative_path.as_deref(),
+        ) {
+            if pointer.len() + 2 <= max_output_bytes.saturating_sub(body.len()) {
+                if !body.is_empty() && !body.ends_with('\n') {
+                    body.push('\n');
+                }
+                body.push_str(&pointer);
+                body.push('\n');
+            }
+        }
+    }
+    (body, truncated)
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn normalize_shell_output_text_with_folding_and_limits(
+    bytes: &[u8],
+    raw_truncated: bool,
+    max_output_bytes: usize,
+    _source: OutputTextSource,
+    _encoding: CapturedOutputEncoding,
+    cwd_path: Option<&std::path::Path>,
+    exit_code: Option<i32>,
+    log_limits: super::output_fold::CommandLogLimits,
+) -> (String, bool) {
+    let root = cwd_path
+        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| super::output_fold::CommandLogRoot::open(&path).ok());
+    normalize_shell_output_text_with_folding(
+        bytes,
+        raw_truncated,
+        max_output_bytes,
+        root.as_ref(),
+        exit_code,
+        log_limits,
+    )
+}
+
 fn normalize_output_text_with_policy(
     bytes: &[u8],
     raw_truncated: bool,

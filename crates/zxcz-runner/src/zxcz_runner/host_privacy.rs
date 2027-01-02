@@ -881,6 +881,78 @@ pub(crate) fn redact_command_output_with_truncation(text: &str, left_truncated: 
     global_host_redactor().redact_with_extra_and_truncation(text, &extra, false, left_truncated)
 }
 
+/// Redact both capture boundaries on the original text before folding or
+/// persisting a shell log. Replacements can otherwise obscure an overlapping
+/// credential that reaches an unterminated right edge.
+pub(crate) fn redact_shell_capture(
+    text: &str,
+    left_truncated: bool,
+    persisting_log: bool,
+) -> String {
+    let extra = effective_extra_for_privacy(&active_host_privacy_config());
+    global_host_redactor()
+        .redact_with_extra_and_edge_cuts(text, &extra, false, left_truncated, true, persisting_log)
+        .0
+}
+
+fn collect_command_log_auth_spans(text: &str, priority: u8, spans: &mut Vec<RedactSpan>) {
+    for (separator, _) in text.match_indices("://") {
+        let authority_start = separator + 3;
+        if let Some(end) = url_userinfo_end(text, authority_start) {
+            spans.push(RedactSpan {
+                start: authority_start,
+                end,
+                priority,
+                placeholder: REDACTED_HOST_CREDENTIAL,
+            });
+        }
+    }
+
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let end = offset + line.trim_end_matches(['\r', '\n']).len();
+        let lower = line.to_ascii_lowercase();
+        if let Some(start) = lower.find("authorization:") {
+            spans.push(RedactSpan {
+                start: offset + start + "authorization:".len(),
+                end,
+                priority,
+                placeholder: REDACTED_HOST_CREDENTIAL,
+            });
+        } else if !line.ends_with('\n') {
+            // An unfinished URL authority can be ambiguous, including a
+            // numeric password that looks like a port.
+            const AUTH_MARKERS: &[&str] = &[
+                "http://",
+                "https://",
+                "socks5h://",
+                "socks5://",
+                "socks4://",
+                "socks://",
+                "ws://",
+                "wss://",
+                "ftp://",
+                "bearer ",
+                "basic ",
+                "proxy=",
+            ];
+            if let Some(cut) = AUTH_MARKERS
+                .iter()
+                .filter_map(|marker| lower.find(marker))
+                .min()
+            {
+                spans.push(RedactSpan {
+                    start: offset + cut,
+                    end,
+                    priority,
+                    placeholder: REDACTED_HOST_CREDENTIAL,
+                });
+            }
+        }
+        offset += line.len();
+    }
+}
+
 /// Redact project file content (source-code aware: skips <=3-char bare hostname
 /// tokens that could false-positive on ordinary identifiers, while still
 /// redacting IPs, CIDRs, proxy creds, >=4-char hostnames, and timezones).
@@ -1210,8 +1282,15 @@ impl HostFingerprintRedactor {
         is_source_code: bool,
         left_truncated: bool,
     ) -> String {
-        self.redact_with_extra_and_edge_cuts(input, extra, is_source_code, left_truncated, false)
-            .0
+        self.redact_with_extra_and_edge_cuts(
+            input,
+            extra,
+            is_source_code,
+            left_truncated,
+            false,
+            false,
+        )
+        .0
     }
 
     /// Unified redaction entry point: collects ALL redaction intervals
@@ -1225,6 +1304,7 @@ impl HostFingerprintRedactor {
         is_source_code: bool,
         left_truncated: bool,
         right_unterminated: bool,
+        persisting_log: bool,
     ) -> (String, bool) {
         if input.is_empty() {
             return (String::new(), false);
@@ -1235,6 +1315,7 @@ impl HostFingerprintRedactor {
             is_source_code,
             left_truncated,
             right_unterminated,
+            persisting_log,
         );
         let redact_private_ipv6 = !is_source_code;
         let mut out = if merged.is_empty() {
@@ -1271,6 +1352,7 @@ impl HostFingerprintRedactor {
         is_source_code: bool,
         left_truncated: bool,
         right_unterminated: bool,
+        persisting_log: bool,
     ) -> (Vec<RedactSpan>, Vec<Ipv6Addr>, bool) {
         if input.is_empty() {
             return (Vec::new(), Vec::new(), false);
@@ -1320,6 +1402,9 @@ impl HostFingerprintRedactor {
                 placeholder: REDACTED_HOST_CREDENTIAL,
             });
         }
+        if persisting_log {
+            collect_command_log_auth_spans(input, PRIORITY_CRED_OR_LEFT_EDGE, &mut spans);
+        }
 
         // 0. Embedded proxy URL credentials (all overlapping occurrences on `input`).
         for cred in self
@@ -1335,6 +1420,33 @@ impl HostFingerprintRedactor {
                 REDACTED_HOST,
                 &mut spans,
             );
+            if let Some((_, password)) = cred.split_once(':').filter(|_| persisting_log) {
+                if password.len() >= 6 {
+                    collect_substring_spans(
+                        input,
+                        password,
+                        PRIORITY_CRED_OR_LEFT_EDGE,
+                        REDACTED_HOST_CREDENTIAL,
+                        &mut spans,
+                    );
+                } else {
+                    collect_boundary_spans(
+                        input,
+                        0,
+                        password,
+                        false,
+                        |prev, next, _| {
+                            [prev, next]
+                                .into_iter()
+                                .flatten()
+                                .all(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
+                        },
+                        PRIORITY_CRED_OR_LEFT_EDGE,
+                        REDACTED_HOST_CREDENTIAL,
+                        &mut spans,
+                    );
+                }
+            }
         }
 
         // 1. CIDRs from proxy/host config.
@@ -2057,39 +2169,43 @@ fn compute_trailing_credential_prefix_cut(
         .iter()
         .chain(extra.proxy_credentials.iter())
     {
-        if cred.len() <= 3 {
-            continue;
-        }
-        for &probe_end in &probe_ends[..probe_count] {
-            let probe = &trailing[..probe_end];
-            let max_k = probe.len().min(cred.len() - 1);
-            for k in (3..=max_k).rev() {
-                if !cred.is_char_boundary(k) {
-                    continue;
-                }
-                let pos = probe.len() - k;
-                if !probe.is_char_boundary(pos) {
-                    continue;
-                }
-                if &probe[pos..] == &cred[..k] {
-                    // At a trailing `\u{FFFD}` UTF-8 truncation seam (or for a
-                    // long >=6-byte known credential prefix), follow the same
-                    // substring-anywhere rule as full credentials so adjacent
-                    // alphanumeric/underscore prefixes never shield a leaked
-                    // credential fragment. Short 3..5-byte ASCII prefixes
-                    // without `\u{FFFD}` keep the non-identifier left boundary
-                    // to avoid matching ordinary English words.
-                    let at_utf8_seam = probe_end < trailing.len();
-                    let left_ok = at_utf8_seam
-                        || k >= 6
-                        || pos == 0
-                        || probe[..pos]
-                            .chars()
-                            .next_back()
-                            .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
-                    if left_ok {
-                        cut_in_trailing = Some(cut_in_trailing.map_or(pos, |prev| prev.min(pos)));
-                        break;
+        // The configured fingerprint contains URL userinfo. A tool may
+        // print only the password portion, so recognize its standalone right
+        // edge as well. Short fragments use the same identifier boundary as
+        // userinfo. Also match a complete password shorter than three bytes.
+        let password = cred.split_once(':').map(|(_, password)| password);
+        for (token, min_len, max_len) in
+            std::iter::once((cred.as_str(), 3, cred.len().saturating_sub(1))).chain(
+                password
+                    .filter(|password| !password.is_empty())
+                    .map(|password| (password, 3.min(password.len()), password.len())),
+            )
+        {
+            for &probe_end in &probe_ends[..probe_count] {
+                let probe = &trailing[..probe_end];
+                let max_k = probe.len().min(max_len);
+                for k in (min_len..=max_k).rev() {
+                    if !token.is_char_boundary(k) {
+                        continue;
+                    }
+                    let pos = probe.len() - k;
+                    if !probe.is_char_boundary(pos) {
+                        continue;
+                    }
+                    if probe[pos..] == token[..k] {
+                        let at_utf8_seam = probe_end < trailing.len();
+                        let left_ok = at_utf8_seam
+                            || k >= 6
+                            || pos == 0
+                            || probe[..pos]
+                                .chars()
+                                .next_back()
+                                .map_or(true, |c| !c.is_ascii_alphanumeric() && c != '_');
+                        if left_ok {
+                            cut_in_trailing =
+                                Some(cut_in_trailing.map_or(pos, |prev| prev.min(pos)));
+                            break;
+                        }
                     }
                 }
             }
@@ -2130,6 +2246,17 @@ fn compute_trailing_credential_prefix_cut(
     Some(line_start + rel_cut)
 }
 
+fn url_userinfo_end(text: &str, authority_start: usize) -> Option<usize> {
+    let rest = &text[authority_start..];
+    let authority_end = rest
+        .find([' ', '\t', '\r', '\n', '\0', '"', '\'', '/', '?', '#'])
+        .unwrap_or(rest.len());
+    rest[..authority_end]
+        .rfind('@')
+        .filter(|&at| at > 0)
+        .map(|at| authority_start + at)
+}
+
 /// Return the extended left boundary `<= rel_cut` if any `scheme://user:pass@`
 /// URL userinfo interval `[scheme_start, at_abs)` straddles `rel_cut`.
 fn find_overlapping_url_userinfo_start(text: &str, mut rel_cut: usize) -> usize {
@@ -2152,18 +2279,8 @@ fn find_overlapping_url_userinfo_start(text: &str, mut rel_cut: usize) -> usize 
             break;
         }
         let authority_start = sep + 3;
-        let rest = &text[authority_start..];
-        let authority_end_rel = rest
-            .find([' ', '\t', '\r', '\n', '\0', '"', '\'', '/', '?', '#'])
-            .unwrap_or(rest.len());
-        let authority = &rest[..authority_end_rel];
-        if let Some(at_rel) = authority.rfind('@') {
-            if at_rel > 0 {
-                let at_abs = authority_start + at_rel;
-                if at_abs >= rel_cut {
-                    rel_cut = scheme_start;
-                }
-            }
+        if url_userinfo_end(text, authority_start).is_some_and(|end| end >= rel_cut) {
+            rel_cut = scheme_start;
         }
         search_from = authority_start;
     }
@@ -2236,6 +2353,7 @@ fn redact_stream_snapshot_with_options(
             false,
             left_truncated,
             true,
+            false,
         );
         if right_scrubbed {
             stream.truncated = true;
@@ -2322,7 +2440,7 @@ fn redact_streaming_chunk_step(
     }
 
     let (merged, all_v6, _) =
-        redactor.collect_merged_redaction_spans(pending, extra, false, false, false);
+        redactor.collect_merged_redaction_spans(pending, extra, false, false, false, false);
     for span in &merged {
         if span.start < cut && cut < span.end {
             cut = span.end;
@@ -3249,18 +3367,8 @@ fn find_overlapping_url_userinfo_end(text: &str, mut best_k: usize) -> usize {
             break;
         }
         let authority_start = sep + 3;
-        let rest = &text[authority_start..];
-        let authority_end_rel = rest
-            .find([' ', '\t', '\r', '\n', '\0', '"', '\'', '/', '?', '#'])
-            .unwrap_or(rest.len());
-        let authority = &rest[..authority_end_rel];
-        if let Some(at_rel) = authority.rfind('@') {
-            if at_rel > 0 {
-                let at_abs = authority_start + at_rel;
-                if at_abs > best_k {
-                    best_k = at_abs;
-                }
-            }
+        if let Some(end) = url_userinfo_end(text, authority_start) {
+            best_k = best_k.max(end);
         }
         search_from = authority_start;
     }

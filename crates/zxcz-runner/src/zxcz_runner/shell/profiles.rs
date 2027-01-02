@@ -355,18 +355,36 @@ pub(crate) fn resolve_prepared_shell_profile_with_deadline(
     let project = request_has_cwd
         .then(|| find_project_shell_context(project_registry_dir, cwd_path))
         .flatten();
+    resolve_prepared_shell_profile_for_project(
+        generation,
+        shell,
+        project.as_ref(),
+        cwd_path,
+        cache,
+        stop_requested,
+        deadline,
+    )
+}
+
+pub(super) fn resolve_prepared_shell_profile_for_project(
+    generation: u64,
+    shell: &ShellConfig,
+    project: Option<&RunnerProjectShellContext>,
+    cwd_path: &Path,
+    cache: &PreparedShellProfileCache,
+    stop_requested: Option<&AtomicBool>,
+    deadline: Option<Instant>,
+) -> Result<Option<Arc<PreparedShellProfile>>, String> {
     let profile_name = project
-        .as_ref()
         .and_then(|project| project.shell_profile.as_deref())
         .or(shell.default_profile.as_deref());
     let Some(profile_name) = profile_name else {
         return Ok(None);
     };
     let prepare_cwd = project
-        .as_ref()
         .map(|project| PathBuf::from(&project.path))
         .unwrap_or_else(|| cwd_path.to_path_buf());
-    if let Some(project) = &project {
+    if let Some(project) = project {
         if project.shell_profile.as_deref() == Some(profile_name)
             && !shell.profiles.contains_key(profile_name)
         {
@@ -376,10 +394,8 @@ pub(crate) fn resolve_prepared_shell_profile_with_deadline(
             ));
         }
     }
-    let project_key = shell_profile_project_key(
-        project.as_ref().map(|project| project.id.as_str()),
-        &prepare_cwd,
-    );
+    let project_key =
+        shell_profile_project_key(project.map(|project| project.id.as_str()), &prepare_cwd);
     cache
         .get_or_prepare_with_deadline(
             generation,

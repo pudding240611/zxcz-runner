@@ -397,6 +397,7 @@ impl ShellExecutionContext<'_> {
             start,
             "failed to spawn script interpreter",
             on_started,
+            None,
         );
         redact_temporary_script_path(&mut result, &[original_path.as_path(), &absolute_path]);
         if let Err(error) = temporary_path.close() {

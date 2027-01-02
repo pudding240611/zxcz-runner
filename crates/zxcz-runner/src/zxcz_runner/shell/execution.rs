@@ -1,6 +1,7 @@
 //! Child spawn, stdin ownership, deadline waits, and result classification.
 
 use super::*;
+use crate::zxcz_runner::output_fold::CommandLogRoot;
 
 /// Ramp subprocess exit polling quickly for short commands while keeping long-
 /// running commands at the original 50ms ceiling.
@@ -28,36 +29,7 @@ pub(super) fn execute_configured_command(
     start: Instant,
     spawn_error_prefix: &str,
     on_started: Option<&dyn Fn()>,
-) -> ShellCommandResult {
-    let enable_shell_output_folding = on_started.is_none()
-        && (spawn_error_prefix == "failed to spawn command"
-            || spawn_error_prefix.starts_with("failed to spawn shell profile "));
-    execute_configured_command_with_folding(
-        policy,
-        cmd,
-        cwd_path,
-        stdin,
-        timeout_secs,
-        stop_requested,
-        start,
-        spawn_error_prefix,
-        on_started,
-        enable_shell_output_folding,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn execute_configured_command_with_folding(
-    policy: &RunnerPolicy,
-    cmd: Command,
-    cwd_path: &Path,
-    stdin: Option<&str>,
-    timeout_secs: u64,
-    stop_requested: Option<&AtomicBool>,
-    start: Instant,
-    spawn_error_prefix: &str,
-    on_started: Option<&dyn Fn()>,
-    enable_shell_output_folding: bool,
+    log_root: Option<&CommandLogRoot>,
 ) -> ShellCommandResult {
     execute_configured_command_impl(
         policy,
@@ -72,73 +44,8 @@ pub(super) fn execute_configured_command_with_folding(
         None,
         false,
         None,
-        enable_shell_output_folding,
+        log_root,
     )
-}
-
-/// Resolve the project root directory where `.command-logs/` should live so
-/// pointers returned to the model (`.command-logs/cmd-....log`) stay readable
-/// from the project root via `read_files` even when `run_shell` executes inside
-/// a subdirectory (e.g. `packages/foo`) or a nested git subrepo.
-fn resolve_command_log_base_root(policy: &RunnerPolicy, cwd_path: &Path) -> PathBuf {
-    let Ok(canonical_cwd) = cwd_path.canonicalize() else {
-        return cwd_path.to_path_buf();
-    };
-    let mut allowed_canonical: Vec<PathBuf> = policy
-        .allowed_roots
-        .iter()
-        .filter_map(|root| {
-            zxcz_runner_config::paths::canonicalize_project_candidate(root, &canonical_cwd)
-        })
-        .filter(|root| zxcz_runner_config::paths::path_is_within(&canonical_cwd, root))
-        .collect();
-    // Prefer the deepest enclosing allowed root as the outer project boundary.
-    allowed_canonical.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-
-    // 1. Prefer the OUTERMOST ancestor containing `.git` within the allowed
-    //    boundary so nested git subrepos/submodules resolve to the enclosing
-    //    project root instead of the inner subrepo.
-    let mut outermost_git: Option<PathBuf> = None;
-    let mut outermost_manifest: Option<PathBuf> = None;
-    const PROJECT_MANIFESTS: &[&str] = &[
-        "Cargo.toml",
-        "package.json",
-        "pyproject.toml",
-        "go.mod",
-        "pubspec.yaml",
-    ];
-    for ancestor in canonical_cwd.ancestors() {
-        let within_policy = policy.allow_cwd_anywhere
-            || allowed_canonical
-                .iter()
-                .any(|root| zxcz_runner_config::paths::path_is_within(ancestor, root));
-        if !within_policy {
-            break;
-        }
-        if ancestor.join(".git").exists() {
-            outermost_git = Some(ancestor.to_path_buf());
-        }
-        if PROJECT_MANIFESTS
-            .iter()
-            .any(|manifest| ancestor.join(manifest).is_file())
-        {
-            outermost_manifest = Some(ancestor.to_path_buf());
-        }
-    }
-    if let Some(git_root) = outermost_git {
-        return git_root;
-    }
-
-    // 2. For non-Git projects under a broader `allowed_roots` parent, prefer
-    //    the outermost project manifest ancestor rather than escaping up to the
-    //    broader `allowed_roots` parent directory.
-    if let Some(manifest_root) = outermost_manifest {
-        return manifest_root;
-    }
-
-    // 3. Otherwise stay inside `cwd_path` so logs never escape above a
-    //    non-Git project root into a broader `allowed_roots` ancestor.
-    cwd_path.to_path_buf()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,7 +75,7 @@ pub(super) fn execute_configured_command_with_output(
         None,
         exact_utf8,
         deadline,
-        false,
+        None,
     )
 }
 
@@ -186,7 +93,7 @@ fn execute_configured_command_impl(
     prefix: Option<super::drains::StdoutPrefixLimit>,
     exact_utf8: bool,
     deadline: Option<Instant>,
-    enable_shell_output_folding: bool,
+    log_root: Option<&CommandLogRoot>,
 ) -> ShellCommandResult {
     // Preserve fractional phase budgets and count preparation against both the
     // local policy limit and the original multi-phase operation deadline.
@@ -320,32 +227,18 @@ fn execute_configured_command_impl(
         {
             let duration_ms = start.elapsed().as_millis() as u64;
             return match terminate_and_collect_pipes(child, drains) {
-                Ok((_status, stdout, stderr)) => {
+                Ok((_status, stdout, raw_stderr)) => {
                     let stdout_total_bytes = stdout.total_bytes;
-                    let stderr_total_bytes = stderr.total_bytes;
-                    let log_base_root = resolve_command_log_base_root(policy, cwd_path);
+                    let stderr_total_bytes = raw_stderr.total_bytes;
                     let stop_note = "job stopped by request";
-                    let stderr_budget = policy
-                        .max_output_bytes
-                        .saturating_sub(stop_note.len().saturating_add(1));
-                    let (stdout, stdout_truncated) = if enable_shell_output_folding {
-                        stdout.normalize_shell_output_with_truncation(
-                            policy.max_output_bytes,
-                            &log_base_root,
-                            Some(-1),
-                        )
-                    } else {
-                        stdout.normalize_with_truncation(policy.max_output_bytes)
-                    };
-                    let (mut stderr, mut stderr_truncated) = if enable_shell_output_folding {
-                        stderr.normalize_shell_output_with_truncation(
-                            stderr_budget,
-                            &log_base_root,
-                            Some(-1),
-                        )
-                    } else {
-                        stderr.normalize_with_truncation(policy.max_output_bytes)
-                    };
+                    let (stdout, stdout_truncated) =
+                        normalize_shell_tail(&stdout, policy.max_output_bytes, log_root, -1);
+                    let (mut stderr, mut stderr_truncated) = normalize_interrupted_stderr(
+                        &raw_stderr,
+                        policy.max_output_bytes,
+                        log_root,
+                        stop_note,
+                    );
                     stderr_truncated |=
                         append_bounded_text(&mut stderr, stop_note, policy.max_output_bytes);
                     ShellCommandResult::completed(CommandResult {
@@ -377,36 +270,25 @@ fn execute_configured_command_impl(
                 if Instant::now() >= deadline {
                     let duration_ms = start.elapsed().as_millis() as u64;
                     return match terminate_and_collect_pipes(child, drains) {
-                        Ok((_status, stdout, stderr)) => {
+                        Ok((_status, stdout, raw_stderr)) => {
                             let stdout_total_bytes = stdout.total_bytes;
-                            let stderr_total_bytes = stderr.total_bytes;
-                            let log_base_root = resolve_command_log_base_root(policy, cwd_path);
+                            let stderr_total_bytes = raw_stderr.total_bytes;
                             let timeout_note = format!(
                                 "command timed out after {} seconds",
                                 deadline.saturating_duration_since(start).as_secs_f64()
                             );
-                            let stderr_budget = policy
-                                .max_output_bytes
-                                .saturating_sub(timeout_note.len().saturating_add(1));
-                            let (stdout, stdout_truncated) = if enable_shell_output_folding {
-                                stdout.normalize_shell_output_with_truncation(
-                                    policy.max_output_bytes,
-                                    &log_base_root,
-                                    Some(-1),
-                                )
-                            } else {
-                                stdout.normalize_with_truncation(policy.max_output_bytes)
-                            };
-                            let (mut stderr, mut stderr_truncated) = if enable_shell_output_folding
-                            {
-                                stderr.normalize_shell_output_with_truncation(
-                                    stderr_budget,
-                                    &log_base_root,
-                                    Some(-1),
-                                )
-                            } else {
-                                stderr.normalize_with_truncation(policy.max_output_bytes)
-                            };
+                            let (stdout, stdout_truncated) = normalize_shell_tail(
+                                &stdout,
+                                policy.max_output_bytes,
+                                log_root,
+                                -1,
+                            );
+                            let (mut stderr, mut stderr_truncated) = normalize_interrupted_stderr(
+                                &raw_stderr,
+                                policy.max_output_bytes,
+                                log_root,
+                                &timeout_note,
+                            );
                             stderr_truncated |= append_bounded_text(
                                 &mut stderr,
                                 &timeout_note,
@@ -531,25 +413,11 @@ fn execute_configured_command_impl(
             } else {
                 status.code().unwrap_or(-1)
             };
-            let log_base_root = resolve_command_log_base_root(policy, cwd_path);
-            let (stdout, stdout_truncated) = if enable_shell_output_folding && !output_bounded {
-                stdout.normalize_shell_output_with_truncation(
-                    policy.max_output_bytes,
-                    &log_base_root,
-                    Some(final_exit_code),
-                )
-            } else {
-                stdout.normalize_with_truncation(policy.max_output_bytes)
-            };
-            let (stderr, stderr_truncated) = if enable_shell_output_folding && !output_bounded {
-                stderr.normalize_shell_output_with_truncation(
-                    policy.max_output_bytes,
-                    &log_base_root,
-                    Some(final_exit_code),
-                )
-            } else {
-                stderr.normalize_with_truncation(policy.max_output_bytes)
-            };
+            let log_root = log_root.filter(|_| !output_bounded);
+            let (stdout, stdout_truncated) =
+                normalize_shell_tail(&stdout, policy.max_output_bytes, log_root, final_exit_code);
+            let (stderr, stderr_truncated) =
+                normalize_shell_tail(&stderr, policy.max_output_bytes, log_root, final_exit_code);
             ShellCommandResult::completed(CommandResult {
                 exit_code: Some(final_exit_code),
                 stdout: Some(stdout),
@@ -647,4 +515,29 @@ pub(super) fn spawned_output_failure(start: Instant, error: String) -> ShellComm
         duration_ms: Some(start.elapsed().as_millis() as u64),
         error: Some(error),
     })
+}
+
+fn normalize_shell_tail(
+    tail: &BoundedPipeTail,
+    max_bytes: usize,
+    log_root: Option<&CommandLogRoot>,
+    exit_code: i32,
+) -> (String, bool) {
+    match log_root {
+        Some(root) => tail.normalize_shell_output_with_truncation(max_bytes, root, Some(exit_code)),
+        None => tail.normalize_with_truncation(max_bytes),
+    }
+}
+
+fn normalize_interrupted_stderr(
+    tail: &BoundedPipeTail,
+    max_bytes: usize,
+    log_root: Option<&CommandLogRoot>,
+    note: &str,
+) -> (String, bool) {
+    let Some(root) = log_root else {
+        return tail.normalize_with_truncation(max_bytes);
+    };
+    let budget = max_bytes.saturating_sub(note.len() + 1);
+    normalize_shell_tail(tail, budget, Some(root), -1)
 }

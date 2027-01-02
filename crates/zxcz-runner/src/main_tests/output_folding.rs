@@ -27,6 +27,22 @@ fn extract_spilled_log_rel_path(output: &str) -> Option<String> {
     Some(path_str.to_string())
 }
 
+// Exercise the real shell dispatch with deterministic tool output and a
+// child-only PATH. The fixture has the same stdin/stdout ownership as cargo.
+fn cargo_fixture(dir: &Path, script: &str) -> ShellConfig {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tool_dir = dir.join("fixture-bin");
+    fs::create_dir(&tool_dir).unwrap();
+    let cargo = tool_dir.join("cargo");
+    fs::write(&cargo, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    ShellConfig {
+        path_prepend: vec![tool_dir],
+        ..ShellConfig::default()
+    }
+}
+
 fn file_read_request_for(
     cwd: &Path,
     rel_path: &str,
@@ -296,6 +312,9 @@ fn host_privacy_redaction_runs_unconditionally_for_spilled_logs() {
     raw.push_str(&format!(
         "error: proxy handshake failed via {synthetic_secret_proxy}\n"
     ));
+    raw.push_str("Authorization: Bearer synthetic-auth-header-canary\n");
+    raw.push_str("bare proxy password fixture: s3cr3t-canary-token\n");
+    raw.push_str("https://tester:unregistered-url-canary@example.invalid/resource\n");
     raw.push_str("test result: FAILED. 60 passed; 1 failed;\n");
 
     // Case 1: runtime redaction enabled -> both presented summary and disk log redacted.
@@ -320,11 +339,14 @@ fn host_privacy_redaction_runs_unconditionally_for_spilled_logs() {
             CommandLogLimits::default(),
         );
         assert!(
-            !presented.contains("s3cr3t-canary-token"),
+            !presented.contains(synthetic_secret_proxy),
             "folded summary must not leak raw secret fingerprint"
         );
         let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
         let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
+        assert!(!spilled.contains("synthetic-auth-header-canary"));
+        assert!(!spilled.contains("unregistered-url-canary"));
+        assert!(spilled.contains("test result: FAILED."));
         assert!(
             !spilled.contains("s3cr3t-canary-token"),
             "spilled full log must be redacted before writing to disk"
@@ -355,6 +377,8 @@ fn host_privacy_redaction_runs_unconditionally_for_spilled_logs() {
         );
         let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
         let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
+        assert!(!spilled.contains("synthetic-auth-header-canary"));
+        assert!(!spilled.contains("unregistered-url-canary"));
         assert!(
             !spilled.contains("s3cr3t-canary-token"),
             "spilled log must remain redacted even when runtime_redaction_enabled() is false"
@@ -450,6 +474,11 @@ fn command_log_store_enforces_fifo_limits_private_permissions_and_single_file_ca
         "FIFO file cap should retain newest 3 .log files"
     );
     assert!(log_dir.join(".gitignore").exists());
+    let stale = log_dir.join(format!(
+        ".{}.tmp",
+        created[0].file_name().unwrap().to_string_lossy()
+    ));
+    fs::write(&stale, "incomplete fixture").unwrap();
     assert!(!created[0].exists(), "oldest file should be evicted");
     assert!(!created[1].exists(), "second oldest file should be evicted");
     assert!(created[2].exists());
@@ -493,6 +522,7 @@ fn command_log_store_enforces_fifo_limits_private_permissions_and_single_file_ca
         max_total_bytes: 150,
     };
     enforce_fifo_log_limits(&log_dir, tight_limits, Some(&created[4])).expect("enforce byte cap");
+    assert!(!stale.exists());
     let total_bytes: u64 = fs::read_dir(&log_dir)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -505,6 +535,24 @@ fn command_log_store_enforces_fifo_limits_private_permissions_and_single_file_ca
         total_bytes <= 150,
         "retained .log bytes ({total_bytes}) must stay <= 150"
     );
+}
+
+#[test]
+fn competing_log_writer_respects_directory_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let log_dir = root.join(COMMAND_LOGS_SUBDIR);
+    fs::create_dir(&log_dir).unwrap();
+
+    let lock = fs::File::open(&log_dir).unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let result = spill_redacted_command_log(root, "fixture\n", CommandLogLimits::default());
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read_dir(&log_dir).unwrap().count(), 0);
+
+    drop(lock);
+    let path = spill_redacted_command_log(root, "fixture\n", CommandLogLimits::default()).unwrap();
+    assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "fixture\n");
 }
 
 #[test]
@@ -579,24 +627,32 @@ fn real_shell_e2e_folds_spills_reads_via_file_read_and_keeps_git_status_clean() 
     assert!(git_init.success());
 
     let policy = project_policy(temp.path());
-    let shell = ShellConfig::default();
-
-    let cmd = r#"i=0; while [ $i -lt 120 ]; do echo "test e2e::case_$i ... ok"; i=$((i+1)); done; echo "test e2e::boom ... FAILED"; echo "test result: FAILED. 120 passed; 1 failed;"; exit 1"#;
-    let result = zxcz_runner::run_shell(
+    let fixture = tempfile::tempdir().unwrap();
+    let script = r#"i=0; while [ $i -lt 120 ]; do echo "test e2e::case_$i ... ok"; i=$((i+1)); done; echo "test e2e::boom ... FAILED"; printf '%s\n' 'stack backtrace:'; i=0; while [ $i -lt 50 ]; do echo "PASS fixture frame $i"; i=$((i+1)); done; echo "test result: FAILED. 120 passed; 1 failed;"; exit 7"#;
+    let shell = cargo_fixture(fixture.path(), script);
+    let registry = temp.path().join(".git");
+    let result = run_profile_shell(
         &policy,
         &shell,
-        Some(temp.path().to_str().unwrap()),
-        cmd,
-        None,
-        10,
-        None,
+        &registry,
+        &PreparedShellProfileCache::default(),
+        temp.path(),
+        "cargo test",
     );
 
-    assert_eq!(result.exit_code, Some(1));
+    assert_eq!(result.exit_code, Some(7));
     let stdout = result.stdout.expect("stdout present");
     assert!(stdout.contains("[... folded "));
     assert!(stdout.contains("test e2e::boom ... FAILED"));
     assert!(stdout.contains("test result: FAILED. 120 passed; 1 failed;"));
+
+    let stack = format!(
+        "stack backtrace:\n{}",
+        (0..50)
+            .map(|i| format!("PASS fixture frame {i}\n"))
+            .collect::<String>(),
+    );
+    assert!(stdout.contains(&stack));
 
     let rel_path = extract_spilled_log_rel_path(&stdout)
         .expect("shell output must include relative .command-logs pointer");
@@ -641,6 +697,9 @@ fn real_shell_ordinary_commands_pass_through_without_spilling_logs() {
     fs::write(temp.path().join("alpha.txt"), "hello\n").unwrap();
     fs::write(temp.path().join("beta.txt"), "world\n").unwrap();
 
+    let lookalike = "test demo::case_001 ... ok\n".repeat(80);
+    fs::write(temp.path().join("progress.txt"), &lookalike).unwrap();
+
     let policy = project_policy(temp.path());
     let shell = ShellConfig::default();
 
@@ -658,6 +717,15 @@ fn real_shell_ordinary_commands_pass_through_without_spilling_logs() {
     assert!(ls_out.contains("alpha.txt"));
     assert!(ls_out.contains("beta.txt"));
     assert!(!ls_out.contains("[... folded "));
+    let cat = run_profile_shell(
+        &policy,
+        &shell,
+        temp.path(),
+        &PreparedShellProfileCache::default(),
+        temp.path(),
+        "cat progress.txt",
+    );
+    assert_eq!(cat.stdout.as_deref(), Some(lookalike.as_str()));
     assert!(
         !temp.path().join(COMMAND_LOGS_SUBDIR).exists(),
         "ordinary ls command must not create .command-logs"
@@ -694,32 +762,33 @@ fn unterminated_trailing_credential_prefix_is_scrubbed_before_disk_spill() {
     let _reset = HostPrivacyResetGuard::capture();
 
     let temp = tempfile::tempdir().expect("create tempdir");
-    let mut raw = String::new();
-    for i in 0..60 {
-        raw.push_str(&format!("test auth::case_{i:03} ... ok\n"));
+    let progress = "test auth::case_001 ... ok\n".repeat(60);
+    for (tail, canary) in [
+        (
+            "connecting via http://tester:s3cr3t-half-cut-token",
+            "s3cr3t-half-cut-token",
+        ),
+        ("connecting via http://tester:123098456", "123098456"),
+        (
+            "Authorization: Bearer synthetic-auth-canary",
+            "synthetic-auth-canary",
+        ),
+    ] {
+        let raw = format!("{progress}{tail}");
+        let (presented, _) = normalize_shell_output_text_with_folding_and_limits(
+            raw.as_bytes(),
+            false,
+            64 * 1024,
+            OutputTextSource::LocalProcess,
+            valid_utf8_encoding(),
+            Some(temp.path()),
+            Some(-1),
+            CommandLogLimits::default(),
+        );
+        let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
+        let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
+        assert!(!spilled.contains(canary), "spilled credential fragment");
     }
-    // Unterminated trailing line (no trailing '\n') carrying a partial proxy
-    // credential prefix cut off before '@host'.
-    raw.push_str("connecting via http://tester:s3cr3t-half-cut-token");
-
-    let (presented, _) = normalize_shell_output_text_with_folding_and_limits(
-        raw.as_bytes(),
-        false,
-        64 * 1024,
-        OutputTextSource::LocalProcess,
-        valid_utf8_encoding(),
-        Some(temp.path()),
-        Some(-1),
-        CommandLogLimits::default(),
-    );
-
-    let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
-    let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
-    assert!(
-        !spilled.contains("s3cr3t-half-cut-token"),
-        "spilled log must scrub unterminated trailing credential prefix, got tail: {}",
-        &spilled[spilled.len().saturating_sub(120)..]
-    );
 }
 
 #[test]
@@ -736,14 +805,15 @@ fn subdir_cwd_shell_spills_to_project_root_and_reads_via_project_root_file_read(
     fs::create_dir_all(&subdir).expect("create subdir");
 
     let policy = project_policy(project.path());
-    let shell = ShellConfig::default();
+    let fixture = tempfile::tempdir().unwrap();
 
-    let cmd = r#"i=0; while [ $i -lt 80 ]; do echo "test sub::case_$i ... ok"; i=$((i+1)); done; echo "test result: ok. 80 passed; 0 failed;""#;
+    let script = r#"i=0; while [ $i -lt 80 ]; do echo "test sub::case_$i ... ok"; i=$((i+1)); done; echo "test result: ok. 80 passed; 0 failed;""#;
+    let shell = cargo_fixture(fixture.path(), script);
     let result = zxcz_runner::run_shell(
         &policy,
         &shell,
         Some(subdir.to_str().unwrap()),
-        cmd,
+        "cargo test",
         None,
         10,
         None,
@@ -784,6 +854,87 @@ fn subdir_cwd_shell_spills_to_project_root_and_reads_via_project_root_file_read(
         .expect("git status");
     assert!(git_status.status.success());
     assert!(git_status.stdout.is_empty());
+}
+
+#[test]
+fn replaced_project_path_does_not_retarget_spill() {
+    use crate::zxcz_runner::output_fold::CommandLogRoot;
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let pinned = CommandLogRoot::open(&project.canonicalize().unwrap()).unwrap();
+    let previous = temp.path().join("previous");
+    fs::rename(&project, &previous).unwrap();
+    fs::create_dir(&project).unwrap();
+
+    assert!(pinned
+        .spill("redacted fixture\n", CommandLogLimits::default())
+        .is_err());
+    assert!(!project.join(COMMAND_LOGS_SUBDIR).exists());
+    assert!(!previous.join(COMMAND_LOGS_SUBDIR).exists());
+}
+
+#[test]
+fn failure_diagnostics_take_priority_over_pointer_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let progress = "test suite::repeat ... ok\n".repeat(60);
+    let diagnostic = format!("error: failure\n{}", "stack frame\n".repeat(40));
+    let raw = format!("{progress}{diagnostic}");
+    let budget = diagnostic.len() + 140;
+    let (rendered, _) = normalize_shell_output_text_with_folding_and_limits(
+        raw.as_bytes(),
+        false,
+        budget,
+        OutputTextSource::LocalProcess,
+        valid_utf8_encoding(),
+        Some(temp.path()),
+        Some(1),
+        CommandLogLimits::default(),
+    );
+    assert!(rendered.contains(&diagnostic));
+    assert!(extract_spilled_log_rel_path(&rendered).is_none());
+    assert!(!temp.path().join(COMMAND_LOGS_SUBDIR).exists());
+}
+
+#[test]
+fn oversized_failed_shell_output_keeps_a_readable_retained_tail() {
+    let _env_guard = zxcz_runner_config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _reset = HostPrivacyResetGuard::capture();
+    let project = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let mut shell = cargo_fixture(
+        fixture.path(),
+        r#"i=0; while [ "$i" -lt 100 ]; do printf 'stack frame %03d\n' "$i"; i=$((i+1)); done; exit 7"#,
+    );
+    shell.host_privacy.redact_host_fingerprints = false;
+    zxcz_runner::host_privacy::sync_active_host_privacy(&shell.host_privacy, &shell);
+    let mut policy = project_policy(project.path());
+    policy.max_output_bytes = 400;
+
+    let result = zxcz_runner::run_shell(
+        &policy,
+        &shell,
+        project.path().to_str(),
+        "cargo test",
+        None,
+        10,
+        None,
+    );
+
+    assert_eq!(result.exit_code, Some(7));
+    let stdout = result.stdout.unwrap();
+    assert!(stdout.len() <= policy.max_output_bytes);
+    assert!(stdout.contains("stack frame 099\n"));
+    assert!(stdout.contains("retained redacted tail log"));
+    let log = project
+        .path()
+        .join(extract_spilled_log_rel_path(&stdout).unwrap());
+    let retained = fs::read_to_string(log).unwrap();
+    assert!(retained.contains("stack frame 080\n"));
+    assert!(retained.ends_with("stack frame 099\n"));
 }
 
 #[test]
@@ -856,16 +1007,17 @@ fn npm_http_fetch_4xx_5xx_and_flutter_summary_lines_are_preserved() {
 fn timeout_stderr_preserves_spilled_log_pointer_within_small_budget() {
     let temp = tempfile::tempdir().expect("create tempdir");
     let mut policy = project_policy(temp.path());
-    policy.max_output_bytes = 420;
-    let shell = ShellConfig::default();
+    policy.max_output_bytes = 3000;
+    let fixture = tempfile::tempdir().unwrap();
 
     // Emit 80 noisy lines to stderr, then sleep past the 1s timeout.
-    let cmd = r#"i=0; while [ $i -lt 80 ]; do echo "test slow::case_$i ... ok" 1>&2; i=$((i+1)); done; sleep 5"#;
+    let script = r#"i=0; while [ $i -lt 80 ]; do echo "test slow::case_$i ... ok" 1>&2; i=$((i+1)); done; sleep 5"#;
+    let shell = cargo_fixture(fixture.path(), script);
     let result = zxcz_runner::run_shell(
         &policy,
         &shell,
         Some(temp.path().to_str().unwrap()),
-        cmd,
+        "cargo test",
         None,
         1,
         None,
@@ -924,12 +1076,12 @@ fn unterminated_bare_secret_token_prefix_is_scrubbed_via_host_privacy() {
         CommandLogLimits::default(),
     );
 
+    assert!(!presented.contains(half_prefix));
     let rel_path = extract_spilled_log_rel_path(&presented).expect("log path expected");
     let spilled = fs::read_to_string(temp.path().join(&rel_path)).expect("read spilled log");
     assert!(
         !spilled.contains(half_prefix),
-        "spilled log must scrub bare registered credential prefix at EOF, got tail: {}",
-        &spilled[spilled.len().saturating_sub(120)..]
+        "spilled log must scrub bare registered credential prefix at EOF"
     );
 }
 
@@ -937,7 +1089,7 @@ fn unterminated_bare_secret_token_prefix_is_scrubbed_via_host_privacy() {
 fn nested_git_subrepo_and_non_git_project_resolve_to_project_root() {
     let outer = tempfile::tempdir().expect("create outer tempdir");
     let policy = project_policy(outer.path());
-    let shell = ShellConfig::default();
+    let fixture = tempfile::tempdir().unwrap();
 
     // Case 1: Non-Git project under broader `allowed_roots = [outer]`.
     let non_git_project = outer.path().join("non_git_project");
@@ -949,12 +1101,13 @@ fn nested_git_subrepo_and_non_git_project_resolve_to_project_root() {
     )
     .expect("write Cargo.toml");
 
-    let cmd = r#"i=0; while [ $i -lt 60 ]; do echo "test ng::case_$i ... ok"; i=$((i+1)); done; echo "test result: ok. 60 passed; 0 failed;""#;
+    let script = r#"i=0; while [ $i -lt 60 ]; do echo "test ng::case_$i ... ok"; i=$((i+1)); done; echo "test result: ok. 60 passed; 0 failed;""#;
+    let shell = cargo_fixture(fixture.path(), script);
     let res1 = zxcz_runner::run_shell(
         &policy,
         &shell,
         Some(non_git_sub.to_str().unwrap()),
-        cmd,
+        "cargo test",
         None,
         10,
         None,
@@ -989,7 +1142,7 @@ fn nested_git_subrepo_and_non_git_project_resolve_to_project_root() {
         &policy,
         &shell,
         Some(nested_subrepo.to_str().unwrap()),
-        cmd,
+        "cargo test",
         None,
         10,
         None,

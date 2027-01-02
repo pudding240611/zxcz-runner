@@ -9,7 +9,7 @@ use super::output_text::{
     append_bounded_text, normalize_captured_output_text_with_truncation, normalize_output_text,
     CapturedOutputEncoding, FullStreamUtf8Validity, LeadingBom, OutputTextSource,
 };
-use super::projects::find_project_shell_context;
+use super::projects::{find_project_shell_context, RunnerProjectShellContext};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};

@@ -1,5 +1,6 @@
 //! Raw-shell admission and profile-aware entry points.
 
+use super::profiles::resolve_prepared_shell_profile_for_project;
 use super::*;
 
 // Test-only wrapper for callers that do not need prepared shell profiles; the
@@ -120,16 +121,25 @@ pub(super) fn run_shell_impl(
     }
     let timeout_secs = timeout_secs.min(policy.max_timeout_secs).max(1);
     let start = Instant::now();
+    let project = profiles
+        .filter(|_| cwd.is_some())
+        .and_then(|(_, registry, _)| find_project_shell_context(registry, &cwd_path));
+    let log_root =
+        if cfg!(unix) && crate::zxcz_runner::output_fold::command_supports_folding(command) {
+            command_log_root(policy, &cwd_path, project.as_ref())
+        } else {
+            None
+        };
     let mut prepared_profile_name = None;
     let cmd = match profiles {
-        Some((generation, project_registry_dir, cache)) => match resolve_prepared_shell_profile(
+        Some((generation, _, cache)) => match resolve_prepared_shell_profile_for_project(
             generation,
             shell,
-            project_registry_dir,
+            project.as_ref(),
             &cwd_path,
-            cwd.is_some(),
             cache,
             stop_requested,
+            None,
         ) {
             Ok(Some(profile)) => {
                 let configured = match explicit_shell {
@@ -226,5 +236,64 @@ pub(super) fn run_shell_impl(
         start,
         &spawn_error_prefix,
         None,
+        log_root.as_ref(),
     )
+}
+
+fn command_log_root(
+    policy: &RunnerPolicy,
+    cwd: &Path,
+    project: Option<&RunnerProjectShellContext>,
+) -> Option<crate::zxcz_runner::output_fold::CommandLogRoot> {
+    use zxcz_runner_config::paths::{canonicalize_project_candidate, path_is_within};
+
+    let cwd = cwd.canonicalize().ok()?;
+    let boundary = policy
+        .allowed_roots
+        .iter()
+        .filter_map(|root| canonicalize_project_candidate(root, &cwd))
+        .filter(|root| path_is_within(&cwd, root))
+        .max_by_key(|root| root.components().count());
+    if boundary.is_none() && !policy.allow_cwd_anywhere {
+        return None;
+    }
+    let root = if let Some(project) = project {
+        let root = canonicalize_project_candidate(Path::new(&project.path), &cwd)?;
+        if !path_is_within(&cwd, &root)
+            || boundary
+                .as_ref()
+                .is_some_and(|boundary| !path_is_within(&root, boundary))
+        {
+            return None;
+        }
+        root
+    } else if let Some(boundary) = boundary.as_ref() {
+        // For unregistered projects, find an enclosing project marker inside
+        // the most specific allowed root. Without an explicit boundary stay at cwd.
+        let ancestors = || {
+            cwd.ancestors()
+                .take_while(|path| path_is_within(path, boundary))
+        };
+        const MANIFESTS: &[&str] = &[
+            "Cargo.toml",
+            "package.json",
+            "pyproject.toml",
+            "go.mod",
+            "pubspec.yaml",
+        ];
+        ancestors()
+            .filter(|path| path.join(".git").exists())
+            .last()
+            .or_else(|| {
+                ancestors()
+                    .filter(|path| MANIFESTS.iter().any(|name| path.join(name).is_file()))
+                    .last()
+            })
+            .unwrap_or(&cwd)
+            .to_path_buf()
+    } else {
+        cwd
+    };
+    crate::zxcz_runner::projects::validate_project_path_policy(policy, &root).ok()?;
+    crate::zxcz_runner::output_fold::CommandLogRoot::open(&root).ok()
 }

@@ -250,6 +250,7 @@ mod file_read;
 mod host_privacy;
 #[path = "main_tests/http_recovery.rs"]
 mod http_recovery;
+#[cfg(unix)]
 #[path = "main_tests/output_folding.rs"]
 mod output_folding;
 #[path = "main_tests/profile_process_lifecycle.rs"]

@@ -24,17 +24,16 @@ impl BoundedPipeTail {
     pub(super) fn normalize_shell_output_with_truncation(
         &self,
         max_output_bytes: usize,
-        cwd_path: &Path,
+        log_root: &crate::zxcz_runner::output_fold::CommandLogRoot,
         exit_code: Option<i32>,
     ) -> (String, bool) {
         crate::zxcz_runner::output_text::normalize_shell_output_text_with_folding(
             &self.bytes,
             self.raw_truncated,
             max_output_bytes,
-            OutputTextSource::LocalProcess,
-            self.encoding,
-            Some(cwd_path),
+            Some(log_root),
             exit_code,
+            crate::zxcz_runner::output_fold::CommandLogLimits::default(),
         )
     }
 }
